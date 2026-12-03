@@ -135,10 +135,10 @@ const OWN_WAREHOUSES = ["SDNC.UTM","SDNC.SHO","SDNC.DEM","SDNC.RUS","SDNX.STR","
 const CHUNK_SIZE = 4000; // baris per dokumen Firestore (aman di bawah batas 1MB/dokumen)
 
 let state = {
-  items: [], serialNumber: [], stockCabang: [], barcode: [], manualSupport: [],
-  itemsSDN: [], itemsSDNUpdated: '', itemsUpdated: '', serialUpdated: '', cabangUpdated: '', barcodeUpdated: '', manualSupportUpdated: '',
+  items: [], serialNumber: [], stockCabang: [], barcode: [],
+  itemsSDN: [], itemsSDNUpdated: '', itemsUpdated: '', serialUpdated: '', cabangUpdated: '', barcodeUpdated: '',
   itemsIndex: {}, serialIndex: {}, cabangIndex: {}, barcodeIndex: {},
-  manualIndex: {}, knownDescSet: new Set(),
+  knownDescSet: new Set(),
   staffMode: false, tab: 'upload', showLogin: false, loginErr: '',
   filters: {brand:[], jenis:[], tipe:[], harga:[], status:[], xs:[]}, filterOpen: false, pending: 0, loadFail: false,
   query: '', loaded: false, dataVer: 0,
@@ -250,8 +250,7 @@ const DATA_SETS = [
   {key:'priceList',     field:'items',         upd:'itemsUpdated'},
   {key:'serialNumber',  field:'serialNumber',  upd:'serialUpdated'},
   {key:'stockCabang',   field:'stockCabang',   upd:'cabangUpdated'},
-  {key:'barcode',       field:'barcode',       upd:'barcodeUpdated'},
-  {key:'manualSupport', field:'manualSupport', upd:'manualSupportUpdated'}
+  {key:'barcode',       field:'barcode',       upd:'barcodeUpdated'}
 ];
 const _ver = {};
 let _rebuildTimer = null;
@@ -314,13 +313,11 @@ function buildIndices(){
     sc._noL = sc.itemNo.toLowerCase(); sc._dsL = (sc.deskripsi||'').toLowerCase();
   });
   state.barcode.forEach(bc=>{ bc._noL = bc.itemNo.toLowerCase(); bc._dsL = bc.deskripsi.toLowerCase(); bc._bcL = bc.barcode.toLowerCase(); });
-  state.manualSupport.forEach(m=>{ m._dsL = m.deskripsi.toLowerCase(); m._bcL = (m.barcode||'').toLowerCase(); });
   const idx1 = legacy;
   const idx2 = {}; state.serialNumber.forEach(sn=>{ (idx2[sn.itemCode] = idx2[sn.itemCode] || []).push(sn); });
   const idx3 = {}; state.stockCabang.forEach(sc=>{ (idx3[sc.itemNo] = idx3[sc.itemNo] || []).push(sc); });
   const idx4 = {}; state.barcode.forEach(bc=>{ (idx4[bc.itemNo] = idx4[bc.itemNo] || []).push(bc); });
-  const idx5 = {}; state.manualSupport.forEach(m=>{ idx5[m._dsL] = m; }); // sudah teragregasi 1 baris per deskripsi
-  state.itemsIndex = idx1; state.serialIndex = idx2; state.cabangIndex = idx3; state.barcodeIndex = idx4; state.manualIndex = idx5;
+  state.itemsIndex = idx1; state.serialIndex = idx2; state.cabangIndex = idx3; state.barcodeIndex = idx4;
 
   // deskripsi yang sudah "dikenal" lewat Item No. asli (dari salah satu sumber data utama)
   const known = new Set();
@@ -362,7 +359,7 @@ function clearLeasing(){
   idbDel('leasingScheme');
 }
 // Wajib login: data hanya dimuat setelah masuk dengan akun pribadi, dan dibersihkan dari perangkat saat keluar.
-const ALL_LOCAL_KEYS = ['priceListSDN','priceList','serialNumber','stockCabang','barcode','manualSupport','leasingScheme','promoTM','gmartCare'];
+const ALL_LOCAL_KEYS = ['priceListSDN','priceList','serialNumber','stockCabang','barcode','leasingScheme','promoTM','gmartCare'];
 function wipeLocalData(){
   DATA_SETS.forEach(d=>{ state[d.field] = []; state[d.upd] = ''; delete _ver[d.key]; });
   ALL_LOCAL_KEYS.forEach(k=> idbDel(k));
@@ -514,7 +511,7 @@ function itemJenis(desc){
 }
 function recPrice(rec){
   const row = rec.plRows.find(r=> (r.harga||0) > 0);
-  return row ? row.harga : (rec.price || rec.manualHarga || 0);
+  return row ? row.harga : (rec.price || 0);
 }
 function recStatus(rec){
   const ready = rec.plRows.some(r=> (r.available||0) > 0);
@@ -695,7 +692,7 @@ function stokHintHtml(){
   return `${oldNote}${(state.itemsSDNUpdated||state.itemsUpdated) ? 'Price list: '+(state.itemsSDNUpdated||state.itemsUpdated) : 'Price list belum ada.'}
       ${state.serialUpdated ? ' &middot; Serial: '+state.serialUpdated : ''}
       ${state.cabangUpdated ? ' &middot; Stock: '+state.cabangUpdated : ''}
-      ${state.manualSupportUpdated ? ' &middot; Pendukung manual: '+state.manualSupportUpdated : ''}
+      
       ${state.barcodeUpdated ? ' &middot; Barcode: '+state.barcodeUpdated : ''}${loadingNote}`;
 }
 // Tombol silang di kolom pencarian: tampil hanya kalau ada teks, klik = kosongkan & fokus lagi.
@@ -730,17 +727,13 @@ function parseTgl(str){
 }
 function buildResults(q){
   q = q.toLowerCase();
-  let keySet, manualOnlyKeys = [];
+  let keySet;
   if(q){
     keySet = new Set();
     state.items.forEach(it=>{ if(it._noL !== undefined && (it._noL.includes(q)||it._dsL.includes(q))) keySet.add(it.itemNo); });
     state.serialNumber.forEach(sn=>{ if(sn._codeL.includes(q)||sn._dsL.includes(q)||sn._snL.includes(q)) keySet.add(sn.itemCode); });
     state.stockCabang.forEach(sc=>{ if(sc._noL.includes(q)||sc._dsL.includes(q)) keySet.add(sc.itemNo); });
     state.barcode.forEach(bc=>{ if(bc._noL.includes(q)||bc._dsL.includes(q)||bc._bcL.includes(q)) keySet.add(bc.itemNo); });
-    // item yang HANYA ada di file manual (tidak dikenal lewat Item No. di sumber manapun) tetap muncul sendiri
-    state.manualSupport.forEach(m=>{
-      if((m._dsL.includes(q)||m._bcL.includes(q)) && !state.knownDescSet.has(m._dsL)) manualOnlyKeys.push('MANUAL::'+m._dsL);
-    });
   } else {
     keySet = new Set([...Object.keys(state.itemsIndex), ...Object.keys(state.serialIndex), ...Object.keys(state.cabangIndex), ...Object.keys(state.barcodeIndex)]);
   }
@@ -765,7 +758,6 @@ function buildResults(q){
     const legacyRows = state.itemsIndex[itemNo] || [];
     const deskripsi = (scRows[0]&&scRows[0].deskripsi) || (snRows[0]&&snRows[0].deskripsi) || (bcRows[0]&&bcRows[0].deskripsi) || (legacyRows[0]&&legacyRows[0].deskripsi) || '';
     let barcode = bcRows[0] ? bcRows[0].barcode : '';
-    let barcodeFromManual = false;
     const ownByGudang = {};
     const otherGudang = new Map(); // kode gudang -> jumlah available (null kalau tidak diketahui)
     const addOther = (g, a)=>{
@@ -782,33 +774,13 @@ function buildResults(q){
       (sc.own||[]).forEach(o=> ownStock.push({gudang:o.g, available:o.a, allocated:o.al}));
       (sc.other||[]).forEach(o=> addOther(o.g, o.a));
     });
-    // lengkapi dari file manual: barcode jika belum ada, dan harga referensi jika harga resmi tidak ada
-    let manualHarga = 0;
-    const manualEntry = deskripsi ? state.manualIndex[deskripsi.toLowerCase()] : null;
-    if(manualEntry){
-      if(!barcode && manualEntry.barcode){ barcode = manualEntry.barcode; barcodeFromManual = true; }
-      if(!price && manualEntry.harga) manualHarga = manualEntry.harga;
-      (manualEntry.gudangList||[]).forEach(g=> addOther(g, null));
-    }
-    const effPrice = price || manualHarga;
+    const effPrice = price;
     const plRows = ownStock.length
       ? ownStock.map(o=> Object.assign({}, o, {harga: effPrice}))
       : legacyRows.map(p=> Object.assign({}, p, {harga: effPrice || p.harga}));
-    return {itemNo, deskripsi, barcode, barcodeFromManual, price, manualHarga, plRows, ownByGudang, otherGudang};
+    return {itemNo, deskripsi, barcode, price, plRows, ownByGudang, otherGudang};
   });
-  const manualOnlyResults = manualOnlyKeys.map(key=>{
-    const dsL = key.slice('MANUAL::'.length);
-    const m = state.manualIndex[dsL];
-    return {
-      itemNo: '(data manual)', deskripsi: m.deskripsi, barcode: m.barcode, barcodeFromManual: !!m.barcode,
-      price: 0, manualHarga: m.harga||0, plRows: [], ownByGudang: {}, otherGudang: new Map((m.gudangList||[]).map(g=>[g,null])), manualOnly: true
-    };
-  });
-  // item "data manual" tidak punya Item No. asli, jadi tidak ikut filter brand/tipe, tapi tetap bisa difilter jenis
-  let manualPart = manualOnlyResults;
-  if(F.tipe.length || F.brand.length) manualPart = [];
-  else if(F.jenis.length) manualPart = manualPart.filter(r=> itemJenis(r.deskripsi).some(j=>F.jenis.includes(j)));
-  let all = results.concat(manualPart);
+  let all = results;
   if(F.xs.length) all = all.filter(r=> /\(\s*xs\s*\)/i.test(r.deskripsi||''));
   if(F.harga.length){
     const bands = HARGA_OPTS.filter(o=>F.harga.includes(o.id));
@@ -833,7 +805,7 @@ function itemCardHtml(rec, idx){
       <thead><tr><th>Warehouse Code</th><th>Available</th><th>Allocated</th><th>Harga</th></tr></thead>
       <tbody>${rec.plRows.map(it=>`<tr class="${isSdnx(it.gudang)?'sdnxRow':''}"><td>${it.gudang}${isSdnx(it.gudang) ? sdnxBadge() : ''}</td><td>${it.available}</td><td>${it.allocated}</td>
         <td>Rp${Number(it.harga||0).toLocaleString('id-ID')}</td></tr>`).join('')}</tbody>
-    </table></div>` : `<div class="muted">Tidak ada stok di gudang sendiri.</div>${(rec.price||rec.manualHarga) ? `<div style="margin:2px 0 10px;font-weight:600;">Harga: Rp${Number(rec.price||rec.manualHarga).toLocaleString('id-ID')}${rec.price ? '' : ' <span class="muted">(referensi manual)</span>'}</div>` : ''}`;
+    </table></div>` : `<div class="muted">Tidak ada stok di gudang sendiri.</div>${rec.price ? `<div style="margin:2px 0 10px;font-weight:600;">Harga: Rp${Number(rec.price).toLocaleString('id-ID')}</div>` : ''}`;
   const ownSerialBlocks = Object.keys(rec.ownByGudang).map(gudang=>{
     const list = rec.ownByGudang[gudang].slice().sort((a,b)=>{
       const da=parseTgl(a.tanggal), db_=parseTgl(b.tanggal); return (da&&db_) ? da-db_ : 0;
@@ -855,11 +827,10 @@ function itemCardHtml(rec, idx){
       ? `<details class="indentDetails"><summary>Status: Indent (klik untuk lihat gudang lain)</summary><div class="indentList">Tersedia di gudang: ${indentList}</div></details>`
       : `<div class="indentBox">Status: Indent &mdash; tersedia di gudang: ${indentList}</div>`
   ) : '';
-  const barcodeLine = rec.barcode ? `<div class="muted" style="margin:-4px 0 10px;">Barcode: ${rec.barcode}${rec.barcodeFromManual ? ' (manual)' : ''} ${cpBtn(rec.barcode,'Barcode')}</div>` : '';
-  const body = rec.manualOnly ? `${barcodeLine}${rec.manualHarga ? `<div style="margin:2px 0 10px;font-weight:600;">Harga: Rp${Number(rec.manualHarga).toLocaleString('id-ID')} <span class="muted">(referensi manual)</span></div>` : ''}${indent}`
-    : `${barcodeLine}${plTable}${ownSerialBlocks}${indent}`;
+  const barcodeLine = rec.barcode ? `<div class="muted" style="margin:-4px 0 10px;">Barcode: ${rec.barcode} ${cpBtn(rec.barcode,'Barcode')}</div>` : '';
+  const body = `${barcodeLine}${plTable}${ownSerialBlocks}${indent}`;
   const kBtn = (state.staffMode && idx !== undefined) ? `<button class="small ghost kasirAdd" data-idx="${idx}" style="float:right;margin-left:8px;">+ Kasir</button>` : '';
-  return `<div class="itemCard">${kBtn}<h3>${rec.deskripsi} <span class="itemNo">(${rec.itemNo})</span>${rec.itemNo && rec.itemNo !== '(data manual)' ? ' '+cpBtn(rec.itemNo,'Kode item') : ''}</h3>${body}</div>`;
+  return `<div class="itemCard">${kBtn}<h3>${rec.deskripsi} <span class="itemNo">(${rec.itemNo})</span>${rec.itemNo ? ' '+cpBtn(rec.itemNo,'Kode item') : ''}</h3>${body}</div>`;
 }
 
 const RESULT_CAP = 40;
@@ -1048,7 +1019,7 @@ function kasirAddItem(rec, target){
   const k = kasirData();
   let t = target === 'new' ? kasirNewTxn() : ((target && k.txns.find(x=>x.id===target)) || kasirActive() || kasirNewTxn());
   k.active = t.id;
-  const key = rec.itemNo === '(data manual)' ? 'M::'+rec.deskripsi : rec.itemNo;
+  const key = rec.itemNo;
   const price = Number(recPrice(rec)) || 0;
   const ex = t.items.find(i=>i.key===key);
   if(ex) ex.qty += 1;
@@ -1584,19 +1555,13 @@ function uploadView(){
       <div id="msgBarcode" class="muted">${state.barcodeUpdated ? 'Terakhir: '+state.barcodeUpdated+' ('+state.barcode.length+' baris)' : ''}</div>
     </div>
     <div class="uploadBlock">
-      <h3>3. Manual Serial Number / ACC / Price List</h3>
-      <div class="hint">Kolom: <b>Item Description, Barcode/Imei, Price, WhsCode</b>. Dipakai sebagai pendukung: melengkapi barcode yang belum ada di file Barcode, dan memberi harga referensi untuk item yang berstatus Indent di gudang sendiri. Baris gudang sendiri (SDNC.*) otomatis diabaikan.</div>
-      <input type="file" id="fileInputManual" accept=".xlsx,.xls,.csv">
-      <div id="msgManual" class="muted">${state.manualSupportUpdated ? 'Terakhir: '+state.manualSupportUpdated+' ('+state.manualSupport.length+' deskripsi unik)' : ''}</div>
-    </div>
-    <div class="uploadBlock">
-      <h3>4. Skema Leasing (khusus staff)</h3>
+      <h3>3. Skema Leasing (khusus staff)</h3>
       <div class="hint">File <b>SKEMA_LEASING_*.xlsx</b> (sheet REKAP). Isinya hanya bisa dilihat di tab <b>Skema Leasing</b> pada mode staff, tidak tampil di halaman umum / promotor.</div>
       <input type="file" id="fileInputSkema" accept=".xlsx,.xls">
       <div id="msgSkema" class="muted">${state.leasingUpdated ? 'Terakhir: '+state.leasingUpdated+' ('+state.leasingRows.length+' item)' : ''}</div>
     </div>
     <div class="uploadBlock">
-      <h3>6. Foto tabel GMart Care (khusus staff)</h3>
+      <h3>4. Foto tabel GMart Care (khusus staff)</h3>
       <div class="hint">Foto daftar garansi per range harga HP. Dipakai sebagai referensi yang bisa dilihat di tab Kasir. Harga tiap tier sudah tertanam di aplikasi (sesuai foto: 12 & 24 bulan, tier 1\u201310).</div>
       <input type="file" id="fileInputGmc" accept="image/*">
       <div id="msgGmc" class="muted">${state.gmcUpdated ? 'Terakhir: '+state.gmcUpdated : ''}</div>
@@ -1681,36 +1646,6 @@ const _xlsxWorkerCode = `
       deskripsi: String(pick(r,['Item Description'])||'').trim(),
       barcode: String(pick(r,['Bar Code','Barcode'])||'').trim()
     })).filter(r=>r.itemNo && r.barcode);
-    if(kind === 'manual'){
-      function mode(arr){
-        if(!arr.length) return '';
-        const freq = {}; let best = arr[0], bestCount = 0;
-        arr.forEach(v=>{ freq[v] = (freq[v]||0)+1; if(freq[v] > bestCount){ bestCount = freq[v]; best = v; } });
-        return best;
-      }
-      const ownSet = new Set(OWN_WAREHOUSES);
-      const groups = {};
-      rows.forEach(r=>{
-        const whs = String(pick(r,['WhsCode'])||'').trim();
-        if(ownSet.has(whs)) return; // gudang sendiri diabaikan, sudah ada Price List resmi
-        const deskripsi = String(pick(r,['Item Description'])||'').trim();
-        if(!deskripsi) return;
-        const key = deskripsi.toLowerCase();
-        const bcImei = String(pick(r,['Barcode/Imei','Barcode','Imei'])||'').trim();
-        const barcodePart = bcImei.split('-')[0].trim();
-        const harga = toNumber(pick(r,['Price']));
-        if(!groups[key]) groups[key] = { deskripsi, barcodes: [], prices: [], gudangSet: {} };
-        if(barcodePart) groups[key].barcodes.push(barcodePart);
-        if(harga) groups[key].prices.push(harga);
-        if(whs) groups[key].gudangSet[whs] = true;
-      });
-      return Object.values(groups).map(g=>({
-        deskripsi: g.deskripsi,
-        barcode: mode(g.barcodes),
-        harga: mode(g.prices),
-        gudangList: Object.keys(g.gudangSet)
-      }));
-    }
     return rows;
   }
   function parseLeasing(aoa){
@@ -1944,20 +1879,6 @@ function bindUpload(){
       state.barcode = parsed; state.barcodeUpdated = fmtDate(updatedAt);
       buildIndices();
       msg.textContent = `Terakhir: ${state.barcodeUpdated} (${state.barcode.length} baris)`;
-    });
-  };
-  document.getElementById('fileInputManual').onchange = (e)=>{
-    const file = e.target.files[0]; if(!file) return;
-    const msg = document.getElementById('msgManual'); msg.textContent = 'Memproses file... (file besar, mohon tunggu)';
-    readExcel(file, 'manual', async (parsed)=>{
-      if(!parsed){ msg.textContent = 'Gagal membaca file.'; return; }
-      msg.textContent = `Mengunggah ${parsed.length} deskripsi unik ke database bersama...`;
-      const updatedAt = await pushToFirestore('manualSupport', parsed, 'manualSupport', (done,total)=>{
-        msg.textContent = `Mengunggah... bagian ${done}/${total}`;
-      });
-      state.manualSupport = parsed; state.manualSupportUpdated = fmtDate(updatedAt);
-      buildIndices();
-      msg.textContent = `Terakhir: ${state.manualSupportUpdated} (${state.manualSupport.length} deskripsi unik)`;
     });
   };
   document.getElementById('fileInputSkema').onchange = (e)=>{
