@@ -84,6 +84,7 @@ th{color:var(--muted);font-weight:500;}
 .kLine input[type=number],.kLine input[type=text],.kLine select{margin-bottom:0;width:auto;}
 .kTM{margin:8px 0;padding:8px 10px;border:1px dashed var(--line,#444);border-radius:8px;font-size:13px;} .kTMHead{display:flex;gap:6px;align-items:center;} .kTMOk{color:var(--ok);margin-top:4px;} .kTMWarn{color:#e0a53a;margin-top:4px;} .kTMNote{color:var(--muted);margin-top:4px;font-size:12px;}
 .sWrap{position:relative;flex:1;min-width:0;} .sWrap input{width:100%;padding-right:34px;box-sizing:border-box;} .sWrap .sClear{display:none;position:absolute;right:6px;top:50%;transform:translateY(-50%);width:26px;height:26px;line-height:22px;padding:0;border:none;border-radius:50%;background:transparent;color:var(--muted);font-size:20px;cursor:pointer;} .sWrap .sClear:hover{color:var(--text,#fff);}
+.seg{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:6px 0;}
 .sdnxTag{display:inline-block;font-size:11px;font-weight:700;padding:1px 7px;margin-left:4px;border-radius:6px;background:#f0a020;color:#1a1200;vertical-align:middle;} tr.sdnxRow>td{background:rgba(240,160,32,.16);} .snGroupLabel.sdnx{color:#f0a020;font-weight:700;}
 .cpBtn{font-size:11px;padding:1px 7px;margin-left:4px;border-radius:6px;border:1px solid var(--line,#555);background:transparent;color:var(--muted);cursor:pointer;vertical-align:middle;font-weight:normal;} .cpBtn:active{opacity:.6;}
 .tmBox{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;width:min(560px,100%);max-height:100%;overflow:auto;} .tmCard{border:1px solid var(--line);border-radius:8px;padding:10px;margin-top:8px;display:flex;flex-direction:column;gap:6px;} .tmCard.tmOff{opacity:.55;} .tmBad{color:#e07a7a;} .tmSlot{font-size:13px;} .tmSlot select{max-width:100%;} .tmCard .tmAdd{align-self:flex-start;}
@@ -710,6 +711,10 @@ function stokView(){
       <div class="sWrap"><input type="text" id="searchBox" value="${state.query.replace(/"/g,'&quot;')}" placeholder="Ketik Item No., Item Description, Barcode, atau Serial Number..."><button type="button" class="sClear" id="searchClear" aria-label="Hapus pencarian" title="Hapus pencarian">&times;</button></div>
       <button class="ghost" id="filterBtn" type="button">${filterBtnLabel()}</button>
     </div>
+    <div class="seg" id="modeSeg"><span class="muted">Mode cari:</span>
+      <button type="button" class="small ${state.searchMode==='presisi'?'':'ghost'}" data-mode="presisi">Presisi</button>
+      <button type="button" class="small ${state.searchMode==='bebas'?'':'ghost'}" data-mode="bebas">Bebas</button>
+      <span class="muted" id="modeHint" style="font-size:12px;">${state.searchMode==='bebas' ? 'Tiap kata cukup muncul, urutan dan spasi bebas' : 'Kata harus sama dan berurutan'}</span></div>
     <div class="fSummary" id="filterSummary" style="display:${filtersActive()?'block':'none'}">${escHtml(filterSummaryText())}</div>
     <div class="fpanel ${state.filterOpen?'open':''}" id="filterPanel">${filterPanelHtml()}</div>
     <div id="resultBody"></div>
@@ -725,15 +730,25 @@ function parseTgl(str){
   const dt = new Date(y, m-1, d);
   return isNaN(dt.getTime()) ? null : dt;
 }
+// Mode pencarian: 'presisi' (kata/frasa harus sama & berurutan) atau 'bebas' (tiap kata cukup muncul, urutan & spasi bebas).
+const normSearch = s => String(s||'').toLowerCase().replace(/[^a-z0-9]/g,'');
+try{ state.searchMode = localStorage.getItem('searchModeV1') === 'bebas' ? 'bebas' : 'presisi'; }catch(e){ state.searchMode = 'presisi'; }
 function buildResults(q){
   q = q.toLowerCase();
+  const loose = state.searchMode === 'bebas';
+  const toks = loose ? q.split(/\s+/).map(normSearch).filter(Boolean) : [];
+  const hit = (rec, fields)=>{
+    if(!loose) return fields.some(f=> f.includes(q));
+    const s = rec._n || (rec._n = normSearch(fields.join(' ')));
+    return toks.every(t=> s.includes(t));
+  };
   let keySet;
   if(q){
     keySet = new Set();
-    state.items.forEach(it=>{ if(it._noL !== undefined && (it._noL.includes(q)||it._dsL.includes(q))) keySet.add(it.itemNo); });
-    state.serialNumber.forEach(sn=>{ if(sn._codeL.includes(q)||sn._dsL.includes(q)||sn._snL.includes(q)) keySet.add(sn.itemCode); });
-    state.stockCabang.forEach(sc=>{ if(sc._noL.includes(q)||sc._dsL.includes(q)) keySet.add(sc.itemNo); });
-    state.barcode.forEach(bc=>{ if(bc._noL.includes(q)||bc._dsL.includes(q)||bc._bcL.includes(q)) keySet.add(bc.itemNo); });
+    state.items.forEach(it=>{ if(it._noL !== undefined && hit(it,[it._noL,it._dsL])) keySet.add(it.itemNo); });
+    state.serialNumber.forEach(sn=>{ if(hit(sn,[sn._codeL,sn._dsL,sn._snL])) keySet.add(sn.itemCode); });
+    state.stockCabang.forEach(sc=>{ if(hit(sc,[sc._noL,sc._dsL])) keySet.add(sc.itemNo); });
+    state.barcode.forEach(bc=>{ if(hit(bc,[bc._noL,bc._dsL,bc._bcL])) keySet.add(bc.itemNo); });
   } else {
     keySet = new Set([...Object.keys(state.itemsIndex), ...Object.keys(state.serialIndex), ...Object.keys(state.cabangIndex), ...Object.keys(state.barcodeIndex)]);
   }
@@ -862,6 +877,13 @@ function bindStok(){
     state.filterOpen = !state.filterOpen;
     document.getElementById('filterPanel').classList.toggle('open', state.filterOpen);
   };
+  document.querySelectorAll('#modeSeg [data-mode]').forEach(b=>{ b.onclick = ()=>{
+    state.searchMode = b.dataset.mode;
+    try{ localStorage.setItem('searchModeV1', state.searchMode); }catch(e){}
+    document.querySelectorAll('#modeSeg [data-mode]').forEach(x=> x.classList.toggle('ghost', x.dataset.mode !== state.searchMode));
+    document.getElementById('modeHint').textContent = state.searchMode==='bebas' ? 'Tiap kata cukup muncul, urutan dan spasi bebas' : 'Kata harus sama dan berurutan';
+    runSearchAndRenderBody();
+  }; });
   bindFilterChips();
   document.getElementById('resultBody').onclick = (e)=>{
     const cp = e.target.closest && e.target.closest('.cpBtn');
