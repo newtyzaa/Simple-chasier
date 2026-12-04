@@ -736,24 +736,24 @@ try{ state.searchMode = localStorage.getItem('searchModeV1') === 'bebas' ? 'beba
 function buildResults(q){
   q = q.toLowerCase();
   const loose = state.searchMode === 'bebas';
-  const toks = loose ? q.split(/\s+/).map(normSearch).filter(Boolean) : [];
-  // fields = kode & nama item; idFields = IMEI/serial & barcode (deretan angka panjang).
-  // Mode bebas hanya mencocokkan kata-kata di kode & nama; IMEI/barcode harus cocok utuh seperti mode presisi,
-  // supaya angka pendek (mis. "4", "128") tidak kebetulan cocok dengan potongan IMEI.
+  // Mode bebas: pecah ketikan per kata/angka ("4/128" -> "4","128"). Kata dicocokkan HANYA ke nama item.
+  // Angka murni harus sama dengan satu deret angka utuh di nama ("4" tidak cocok dengan "14" atau "128").
+  // Kode item, IMEI, dan barcode harus cocok utuh (seperti mode presisi) agar tidak kebetulan cocok.
+  const toks = loose ? q.split(/[^a-z0-9]+/).filter(Boolean) : [];
   const hit = (rec, fields, idFields)=>{
     const ids = idFields || [];
     if(!loose) return fields.concat(ids).some(f=> f.includes(q));
     if(ids.some(f=> f.includes(q))) return true;
-    const s = rec._n || (rec._n = normSearch(fields.join(' ')));
-    return toks.every(t=> s.includes(t));
+    if(!rec._n){ const j = fields.join(' '); rec._n = normSearch(j); rec._runs = new Set(j.match(/\d+/g) || []); }
+    return toks.every(t=> /^\d+$/.test(t) ? rec._runs.has(t) : rec._n.includes(t));
   };
   let keySet;
   if(q){
     keySet = new Set();
-    state.items.forEach(it=>{ if(it._noL !== undefined && hit(it,[it._noL,it._dsL])) keySet.add(it.itemNo); });
-    state.serialNumber.forEach(sn=>{ if(hit(sn,[sn._codeL,sn._dsL],[sn._snL])) keySet.add(sn.itemCode); });
-    state.stockCabang.forEach(sc=>{ if(hit(sc,[sc._noL,sc._dsL])) keySet.add(sc.itemNo); });
-    state.barcode.forEach(bc=>{ if(hit(bc,[bc._noL,bc._dsL],[bc._bcL])) keySet.add(bc.itemNo); });
+    state.items.forEach(it=>{ if(it._noL !== undefined && hit(it,[it._dsL],[it._noL])) keySet.add(it.itemNo); });
+    state.serialNumber.forEach(sn=>{ if(hit(sn,[sn._dsL],[sn._codeL,sn._snL])) keySet.add(sn.itemCode); });
+    state.stockCabang.forEach(sc=>{ if(hit(sc,[sc._dsL],[sc._noL])) keySet.add(sc.itemNo); });
+    state.barcode.forEach(bc=>{ if(hit(bc,[bc._dsL],[bc._noL,bc._bcL])) keySet.add(bc.itemNo); });
   } else {
     keySet = new Set([...Object.keys(state.itemsIndex), ...Object.keys(state.serialIndex), ...Object.keys(state.cabangIndex), ...Object.keys(state.barcodeIndex)]);
   }
