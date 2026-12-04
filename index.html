@@ -737,8 +737,13 @@ function buildResults(q){
   q = q.toLowerCase();
   const loose = state.searchMode === 'bebas';
   const toks = loose ? q.split(/\s+/).map(normSearch).filter(Boolean) : [];
-  const hit = (rec, fields)=>{
-    if(!loose) return fields.some(f=> f.includes(q));
+  // fields = kode & nama item; idFields = IMEI/serial & barcode (deretan angka panjang).
+  // Mode bebas hanya mencocokkan kata-kata di kode & nama; IMEI/barcode harus cocok utuh seperti mode presisi,
+  // supaya angka pendek (mis. "4", "128") tidak kebetulan cocok dengan potongan IMEI.
+  const hit = (rec, fields, idFields)=>{
+    const ids = idFields || [];
+    if(!loose) return fields.concat(ids).some(f=> f.includes(q));
+    if(ids.some(f=> f.includes(q))) return true;
     const s = rec._n || (rec._n = normSearch(fields.join(' ')));
     return toks.every(t=> s.includes(t));
   };
@@ -746,9 +751,9 @@ function buildResults(q){
   if(q){
     keySet = new Set();
     state.items.forEach(it=>{ if(it._noL !== undefined && hit(it,[it._noL,it._dsL])) keySet.add(it.itemNo); });
-    state.serialNumber.forEach(sn=>{ if(hit(sn,[sn._codeL,sn._dsL,sn._snL])) keySet.add(sn.itemCode); });
+    state.serialNumber.forEach(sn=>{ if(hit(sn,[sn._codeL,sn._dsL],[sn._snL])) keySet.add(sn.itemCode); });
     state.stockCabang.forEach(sc=>{ if(hit(sc,[sc._noL,sc._dsL])) keySet.add(sc.itemNo); });
-    state.barcode.forEach(bc=>{ if(hit(bc,[bc._noL,bc._dsL,bc._bcL])) keySet.add(bc.itemNo); });
+    state.barcode.forEach(bc=>{ if(hit(bc,[bc._noL,bc._dsL],[bc._bcL])) keySet.add(bc.itemNo); });
   } else {
     keySet = new Set([...Object.keys(state.itemsIndex), ...Object.keys(state.serialIndex), ...Object.keys(state.cabangIndex), ...Object.keys(state.barcodeIndex)]);
   }
