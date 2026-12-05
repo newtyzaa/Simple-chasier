@@ -130,6 +130,9 @@ firebase.initializeApp(firebaseConfig);
 const db = firebase.firestore();
 try{ db.settings({experimentalAutoDetectLongPolling:true, merge:true}); }catch(e){}
 const auth = firebase.auth();
+// Login hanya berlaku selama tab/jendela browser ini terbuka (bukan disimpan permanen).
+// Membuka link lagi di tab baru atau setelah browser ditutup selalu meminta login ulang.
+try{ auth.setPersistence(firebase.auth.Auth.Persistence.SESSION); }catch(e){}
 
 
 const OWN_WAREHOUSES = ["SDNC.UTM","SDNC.SHO","SDNC.DEM","SDNC.RUS","SDNX.STR","SDNC.KEP","SDNX.SHO"];
@@ -370,6 +373,9 @@ function wipeLocalData(){
 }
 let _loadedForUid = null;
 auth.onAuthStateChanged(user=>{
+  // Sisa login lama (sebelum aturan ini) atau sesi tanpa penanda login baru: paksa keluar dulu.
+  let fresh = false; try{ fresh = sessionStorage.getItem('kasirLogin') === '1'; }catch(e){}
+  if(user && !fresh){ auth.signOut(); return; }
   state.staffMode = !!user;
   if(user){
     if(_loadedForUid !== user.uid){ _loadedForUid = user.uid; state.tab = 'kasir'; loadAll(); loadLeasing(); loadPromoTM(); loadGmc(); }
@@ -385,6 +391,7 @@ function render(){
   staffBtn.textContent = 'Keluar';
   staffBtn.className = state.staffMode ? 'small ghost' : 'small';
   staffBtn.onclick = () => {
+    try{ sessionStorage.removeItem('kasirLogin'); }catch(e){}
     auth.signOut();
   };
 
@@ -437,9 +444,10 @@ function renderLoginOverlay(){
     const email = document.getElementById('loginEmail').value.trim(), pass = document.getElementById('loginPass').value;
     if(!email || !pass){ state.loginErr = 'Isi email dan password.'; renderLoginOverlay(); return; }
     try{
+      try{ sessionStorage.setItem('kasirLogin', '1'); }catch(e){}
       await auth.signInWithEmailAndPassword(email, pass);
       state.showLogin = false; state.loginErr = ''; const o = document.getElementById('loginOverlay'); if(o) o.remove();
-    }catch(err){ state.loginErr = 'Gagal masuk. Cek email dan password.'; renderLoginOverlay(); }
+    }catch(err){ try{ sessionStorage.removeItem('kasirLogin'); }catch(e){} state.loginErr = 'Gagal masuk. Cek email dan password.'; renderLoginOverlay(); }
   };
   document.getElementById('loginSubmit').onclick = submit;
   document.getElementById('loginPass').onkeydown = (e)=>{ if(e.key==='Enter') submit(); };
