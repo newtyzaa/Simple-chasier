@@ -317,6 +317,14 @@ function buildIndices(){
     sc._noL = sc.itemNo.toLowerCase(); sc._dsL = (sc.deskripsi||'').toLowerCase();
   });
   state.barcode.forEach(bc=>{ bc._noL = bc.itemNo.toLowerCase(); bc._dsL = bc.deskripsi.toLowerCase(); bc._bcL = bc.barcode.toLowerCase(); });
+  // terapkan catatan terjual: kurangi stok per (item, gudang) dan tandai SN terjual (idempoten, selalu dihitung dari nilai file)
+  const soldQty = {}, soldSn = new Set();
+  (state.sold||[]).forEach(e=>{ if(e.undone) return; (e.items||[]).forEach(it=>{
+    if(!e.stockReset) soldQty[it.no+'|'+it.g] = (soldQty[it.no+'|'+it.g]||0) + (Number(it.qty)||0);
+    if(!e.snReset) (it.sns||[]).forEach(s=> soldSn.add(s));
+  }); });
+  state.stockCabang.forEach(sc=> (sc.own||[]).forEach(o=>{ if(o._a0 === undefined) o._a0 = o.a; o.a = (o._a0||0) - (soldQty[sc.itemNo+'|'+o.g]||0); }));
+  state.serialNumber.forEach(sn=>{ sn._sold = soldSn.has(sn.serial); });
   const idx1 = legacy;
   const idx2 = {}; state.serialNumber.forEach(sn=>{ (idx2[sn.itemCode] = idx2[sn.itemCode] || []).push(sn); });
   const idx3 = {}; state.stockCabang.forEach(sc=>{ (idx3[sc.itemNo] = idx3[sc.itemNo] || []).push(sc); });
@@ -357,6 +365,21 @@ function clearPromoTM(){ state.promoTM = []; state.promoTMUpdated = ''; idbDel('
 async function loadGmc(){
   try{ const r = await loadFromFirestore('gmartCare', 'gmartCare'); state.gmcPhoto = (r.rows[0] && r.rows[0].img) || ''; state.gmcUpdated = fmtDate(r.updatedAt); }catch(e){}
 }
+// ---- Stok terjual (checkout kasir) ----
+// Catatan kecil di 1 dokumen: stokSold/log {entries:[...]}. Data stok asli dari file tidak pernah diubah;
+// stok tampil = stok file - catatan terjual. Upload Stock Available / SN baru menghapus pengaruh catatan lama.
+state.sold = [];
+async function loadSold(){
+  try{
+    const snap = await db.collection('stokSold').doc('log').get();
+    state.sold = (snap.exists && snap.data() && Array.isArray(snap.data().entries)) ? snap.data().entries : [];
+  }catch(e){ state.sold = []; }
+  if(state.staffMode && state.loaded){ buildIndices(); if(state.tab==='stok') runSearchAndRenderBody(); else if(state.tab==='kasir') kasirRenderBody(); }
+}
+async function saveSold(){
+  state.sold = state.sold.slice(0, 500);
+  await db.collection('stokSold').doc('log').set({entries: state.sold});
+}
 function clearLeasing(){
   state.leasingHeader = null; state.leasingRows = []; state.leasingUpdated = ''; state.leasingErr = '';
   state.skemaQuery = ''; state.skemaProvider = null;
@@ -367,7 +390,7 @@ const ALL_LOCAL_KEYS = ['priceListSDN','priceList','serialNumber','stockCabang',
 function wipeLocalData(){
   DATA_SETS.forEach(d=>{ state[d.field] = []; state[d.upd] = ''; delete _ver[d.key]; });
   ALL_LOCAL_KEYS.forEach(k=> idbDel(k));
-  clearLeasing(); clearPromoTM();
+  clearLeasing(); clearPromoTM(); state.sold = [];
   try{ buildIndices(); }catch(e){}
   state.loaded = false; state.pending = 0;
 }
@@ -378,7 +401,7 @@ auth.onAuthStateChanged(user=>{
   if(user && !fresh){ auth.signOut(); return; }
   state.staffMode = !!user;
   if(user){
-    if(_loadedForUid !== user.uid){ _loadedForUid = user.uid; state.tab = 'kasir'; loadAll(); loadLeasing(); loadPromoTM(); loadGmc(); }
+    if(_loadedForUid !== user.uid){ _loadedForUid = user.uid; state.tab = 'kasir'; loadAll(); loadLeasing(); loadPromoTM(); loadGmc(); loadSold(); }
     else if(state.loaded) render();
   } else {
     _loadedForUid = null; wipeLocalData(); render();
@@ -838,12 +861,13 @@ function itemCardHtml(rec, idx){
     const list = rec.ownByGudang[gudang].slice().sort((a,b)=>{
       const da=parseTgl(a.tanggal), db_=parseTgl(b.tanggal); return (da&&db_) ? da-db_ : 0;
     });
-    const oldest = list.reduce((min,x)=>{ const d=parseTgl(x.tanggal); return d&&(!min||d<min)?d:min; }, null);
+    const oldest = list.reduce((min,x)=>{ if(x._sold) return min; const d=parseTgl(x.tanggal); return d&&(!min||d<min)?d:min; }, null);
     const chips = list.map(sn=>{
       const d = parseTgl(sn.tanggal);
-      const isOld = oldest && d && d.getTime()===oldest.getTime();
+      const isOld = !sn._sold && oldest && d && d.getTime()===oldest.getTime();
       const statusLabel = sn.status ? ` &middot; ${sn.status}` : '';
       const allocClass = /allocated/i.test(sn.status||'') ? ' allocated' : '';
+      if(sn._sold) return `<span class="snChip allocated snSoldChip"><s>${sn.serial}</s> &middot; ${sn.tanggal||'-'} &middot; <b>Terjual</b></span>`;
       return `<span class="snChip ${isOld?'old':''}${allocClass}">${sn.serial} &middot; ${sn.tanggal||'-'}${statusLabel}${isOld?' (FIFO)':''} ${cpBtn(sn.serial,'IMEI/SN')}</span>`;
     }).join('');
     return `<div class="snGroupLabel ${isSdnx(gudang)?'sdnx':''}">Serial Number &mdash; ${gudang}${isSdnx(gudang) ? sdnxBadge() : ''}</div><div class="snList">${chips}</div>`;
@@ -1119,9 +1143,9 @@ function kasirSerialList(t, it){
   const used = {}; // SN yang sudah dipilih di transaksi lain
   kasirData().txns.forEach((x,ti)=>{ if(x.id === t.id) return; x.items.forEach(i=>(i.sns||[]).forEach(s=>{ used[s] = ti+1; })); });
   const list = (state.serialIndex[it.no]||[]).filter(sn=> OWN_WAREHOUSES.includes(sn.gudang)).map(sn=>{
-    const alloc = /allocated/i.test(sn.status||'');
+    const alloc = /allocated/i.test(sn.status||'') || !!sn._sold;
     const dt = parseTgl(sn.tanggal);
-    return {serial: sn.serial, gudang: sn.gudang, tanggal: sn.tanggal||'-', status: sn.status||'', dt: dt ? dt.getTime() : Infinity, alloc, usedIn: used[sn.serial] || 0};
+    return {serial: sn.serial, gudang: sn.gudang, tanggal: sn.tanggal||'-', status: sn._sold ? 'Terjual' : (sn.status||''), dt: dt ? dt.getTime() : Infinity, alloc, usedIn: used[sn.serial] || 0};
   });
   list.sort((a,b)=> a.dt - b.dt);
   const fifo = list.find(s=>!s.alloc && !s.usedIn);
@@ -1414,7 +1438,82 @@ function kasirRenderTabsLabelsOnly(){
     const t = k.txns[i]; if(t) el.innerHTML = `${i+1}. ${escHtml(t.sales||'Baru')} &middot; ${kasirRp(kasirCalc(t).total)}`;
   });
 }
+// ---- Checkout: rencana pengurangan stok ----
+const KASIR_NONSTOCK = ['GMART-CARE'];
+function kasirPlanDeduct(t){
+  const lines = [], warns = [], skipped = [];
+  const taken = {}; // item|gudang -> sudah diambil rencana ini
+  t.items.forEach(i=>{
+    const qty = Number(i.qty)||0;
+    if(!i.no || KASIR_NONSTOCK.includes(i.no) || qty <= 0) return;
+    const sc = state.cabangIndex[i.no] || [];
+    const sers = state.serialIndex[i.no] || [];
+    if(!sc.length && !sers.length){ skipped.push(i.ds); return; }
+    const byG = {}; // gudang -> {qty, sns}
+    (i.sns||[]).forEach(s=>{
+      const row = sers.find(x=>x.serial===s);
+      const g = row ? row.gudang : 'SDNC.UTM';
+      (byG[g] = byG[g] || {qty:0, sns:[]}); byG[g].qty++; byG[g].sns.push(s);
+    });
+    let remain = Math.max(qty - (i.sns||[]).length, 0);
+    // stok gudang sendiri: UTM diutamakan, lalu yang terbanyak
+    const own = {}; sc.forEach(r=> (r.own||[]).forEach(o=>{ own[o.g] = (own[o.g]||0) + (Number(o.a)||0); }));
+    Object.keys(byG).forEach(g=>{ own[g] = (own[g]||0) - byG[g].qty; });
+    const order = Object.keys(own).sort((a,b)=> a==='SDNC.UTM' ? -1 : b==='SDNC.UTM' ? 1 : own[b]-own[a]);
+    if(!order.includes('SDNC.UTM')) order.unshift('SDNC.UTM');
+    for(const g of order){
+      if(remain <= 0) break;
+      const take = Math.min(remain, Math.max(own[g]||0, 0));
+      if(take > 0){ (byG[g] = byG[g] || {qty:0, sns:[]}); byG[g].qty += take; remain -= take; }
+    }
+    if(remain > 0){ (byG['SDNC.UTM'] = byG['SDNC.UTM'] || {qty:0, sns:[]}); byG['SDNC.UTM'].qty += remain; warns.push(i.ds+': stok kurang '+remain+' (jadi minus di SDNC.UTM)'); }
+    Object.keys(byG).forEach(g=> lines.push({no: i.no, ds: i.ds, g, qty: byG[g].qty, sns: byG[g].sns}));
+  });
+  return {lines, warns, skipped};
+}
+async function kasirCheckout(t, removeTxn){
+  if(!t.items.length){ removeTxn(); return; }
+  const plan = kasirPlanDeduct(t);
+  let msg = 'Selesai & kurangi stok?\n\n' + (plan.lines.length ? plan.lines.map(l=>'- '+l.ds+' x'+l.qty+' dari '+l.g+(l.sns.length ? ' (SN: '+l.sns.join(', ')+')' : '')).join('\n') : 'Tidak ada item yang mengurangi stok.');
+  if(plan.skipped.length) msg += '\n\nTidak ada data stok (tidak dikurangi): '+plan.skipped.join(', ');
+  if(plan.warns.length) msg += '\n\nPERINGATAN:\n'+plan.warns.join('\n')+'\nTetap lanjut?';
+  if(!confirm(msg)) return;
+  if(plan.lines.length){
+    const entry = {id: 'e'+Date.now(), ts: Date.now(), sales: t.sales||'', cust: t.cust||'', bayar: t.bayar||'', total: kasirCalc(t).total, items: plan.lines};
+    state.sold.unshift(entry);
+    try{ await saveSold(); }
+    catch(e){ state.sold.shift(); kasirToast('Gagal menyimpan pengurangan stok. Transaksi tidak diselesaikan.'); return; }
+    buildIndices();
+    kasirToast('Stok dikurangi');
+  }
+  removeTxn();
+}
+function kasirHistHtml(){
+  const list = (state.sold||[]).slice(0, 20);
+  if(!list.length) return '';
+  const fmt = ts=>{ const d = new Date(ts), p = n=>String(n).padStart(2,'0'); return p(d.getDate())+'/'+p(d.getMonth()+1)+' '+p(d.getHours())+':'+p(d.getMinutes()); };
+  return `<details class="kTM" id="kHist" style="margin-top:14px;"><summary>Riwayat terjual (${list.length})</summary>
+    ${list.map(e=>`<div class="tmCard ${e.undone?'tmOff':''}" style="margin-top:8px;">
+      <div><b>${fmt(e.ts)}</b> &middot; ${escHtml(e.sales||'-')}${e.cust ? ' &middot; '+escHtml(e.cust) : ''} &middot; ${kasirRp(e.total||0)}${e.undone ? ' <span class="muted">(dibatalkan)</span>' : ''}${(!e.undone && (e.stockReset||e.snReset)) ? ' <span class="muted">(stok sudah diperbarui oleh upload)</span>' : ''}</div>
+      ${(e.items||[]).map(l=>`<div class="muted" style="font-size:12px;">${escHtml(l.ds)} x${l.qty} &middot; ${escHtml(l.g)}${(l.sns||[]).length ? ' &middot; SN '+escHtml(l.sns.join(', ')) : ''}</div>`).join('')}
+      <button type="button" class="small ghost kHistUndo" data-id="${e.id}">${e.undone ? 'Pulihkan (kurangi lagi)' : 'Batalkan (kembalikan stok)'}</button></div>`).join('')}
+  </details>`;
+}
+function kasirBindHist(){
+  document.querySelectorAll('.kHistUndo').forEach(b=>{ b.onclick = async ()=>{
+    const e = state.sold.find(x=>x.id===b.dataset.id); if(!e) return;
+    if(!confirm(e.undone ? 'Kurangi stok lagi untuk transaksi ini?' : 'Batalkan penjualan ini dan kembalikan stok?')) return;
+    e.undone = !e.undone;
+    try{ await saveSold(); }catch(err){ e.undone = !e.undone; kasirToast('Gagal menyimpan'); return; }
+    buildIndices(); kasirRenderBody(); kasirToast(e.undone ? 'Stok dikembalikan' : 'Stok dikurangi lagi');
+  }; });
+}
 function kasirRenderBody(){
+  kasirRenderBodyInner();
+  const body = document.getElementById('kBody'); if(!body) return;
+  body.insertAdjacentHTML('beforeend', kasirHistHtml()); kasirBindHist();
+}
+function kasirRenderBodyInner(){
   const body = document.getElementById('kBody'); if(!body) return;
   const k = kasirData(); const t = kasirActive();
   if(t) kasirApplyTM(t);
@@ -1481,7 +1580,7 @@ function kasirRenderBody(){
     <div class="kBtns">
       <button type="button" id="kCopy" class="ghost">Salin ringkasan</button>
       <button type="button" id="kNota" class="ghost">Lihat nota</button>
-      <button type="button" id="kDone">Selesai (hapus catatan)</button>
+      <button type="button" id="kDone">Selesai & kurangi stok</button>
       <button type="button" id="kCancel" class="kDanger">Batalkan transaksi</button>
     </div>`;
   const sel = (id,fn)=>{ const e = document.getElementById(id); if(e) e.onchange = fn; };
@@ -1535,11 +1634,9 @@ function kasirRenderBody(){
     k.txns = k.txns.filter(x=>x!==t); k.active = k.txns.length ? k.txns[k.txns.length-1].id : null; kasirSave();
     kasirRenderTabs(); kasirRenderBody(); kasirUpdateBadge();
   };
-  document.getElementById('kDone').onclick = ()=>{
-    if(!t.items.length || confirm('Tandai selesai? Catatan transaksi ini akan langsung dihapus.')) removeTxn();
-  };
+  document.getElementById('kDone').onclick = ()=> kasirCheckout(t, removeTxn);
   document.getElementById('kCancel').onclick = ()=>{
-    if(!t.items.length || confirm('Batalkan transaksi ini? Catatan akan dihapus.')) removeTxn();
+    if(!t.items.length || confirm('Batalkan transaksi ini? Catatan akan dihapus dan stok TIDAK dikurangi.')) removeTxn();
   };
 }
 function kasirRenderHits(){
@@ -1892,9 +1989,11 @@ function bindUpload(){
           } else if(r.kind === 'serialNumber'){
             const updatedAt = await pushToFirestore('serialNumber', r.rows, 'serialNumber', progressCb);
             state.serialNumber = r.rows; state.serialUpdated = fmtDate(updatedAt);
+            state.sold.forEach(e=>{ e.snReset = true; }); try{ await saveSold(); }catch(e){} // SN baru sudah memuat SN yang terjual
           } else if(r.kind === 'stockCabang'){
             const updatedAt = await pushToFirestore('stockCabang', r.rows, 'stockCabang', progressCb, 1500);
             state.stockCabang = r.rows; state.cabangUpdated = fmtDate(updatedAt);
+            state.sold.forEach(e=>{ e.stockReset = true; }); try{ await saveSold(); }catch(e){} // file baru sudah memuat penjualan sebelumnya
           }
         }
         buildIndices();
