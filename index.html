@@ -1122,13 +1122,47 @@ function gmcTier(price){
   const i = GMC_TIERS.findIndex(t=> price <= t.max);
   return i < 0 ? null : Object.assign({n: i+1}, GMC_TIERS[i]);
 }
+// Harga bersih per unit HP = setelah nego dan voucher HP dari TM (hanya dipakai untuk menentukan tier GMart Care).
+function gmcHpNet(hp){
+  const l = kasirLine(hp), q = Number(hp.qty)||1;
+  if(l.free) return 0;
+  return Math.round(l.net / q);
+}
+function gmcTierOfHp(hp){ return gmcTier(gmcHpNet(hp)); }
+// Sinkronkan harga garansi dengan harga bersih HP-nya (dipanggil setelah kasirApplyTM).
+function kasirSyncGmc(t){
+  t.items.forEach(i=>{
+    const m = /^GMC(12|24)::(.+)$/.exec(i.key||''); if(!m) return;
+    i.gmcWarn = '';
+    const hp = t.items.find(x=>x.key===m[2]);
+    if(!hp){ i.gmcWarn = 'HP untuk garansi ini sudah tidak ada di keranjang.'; return; }
+    i.qty = Number(hp.qty)||1;
+    if(i.gmcManual) return; // harga garansi diubah manual: tidak ditimpa
+    const net = gmcHpNet(hp), tr = gmcTier(net);
+    if(!tr){ i.gmcWarn = 'Harga HP bersih ('+(hp.free?'GRATIS':kasirRp(net))+') di luar range tabel: harga garansi tetap di harga terakhir.'; return; }
+    const price = m[1] === '24' ? tr.m24 : tr.m12;
+    i.price = price; i.base = price; i.gmcTier = tr.n; i.gmcNet = net;
+  });
+}
+function kasirGmcNote(i){
+  if(!/^GMC(12|24)::/.test(i.key||'')) return '';
+  if(i.gmcWarn) return '\u26A0 '+i.gmcWarn;
+  if(i.gmcManual) return 'Harga diubah manual (tidak mengikuti harga HP).';
+  return i.gmcTier ? 'Tier '+i.gmcTier+' \u2014 mengikuti harga HP setelah nego/promo ('+kasirRp(i.gmcNet)+')' : '';
+}
+function kasirGmcBoxHtml(hp){
+  const tr = gmcTierOfHp(hp);
+  return tr ? `<span class="muted">GMart Care (tier ${tr.n}${(hp.price!==hp.base||hp.disc||hp.tmAmt) ? ', harga bersih '+kasirRp(gmcHpNet(hp)) : ''}):</span><button class="small ghost kGmc" data-m="12" type="button">+ 12 bln ${kasirRp(tr.m12)}</button><button class="small ghost kGmc" data-m="24" type="button">+ 24 bln ${kasirRp(tr.m24)}</button>` : `<span class="muted" style="font-size:12px;">GMart Care: harga HP bersih di luar range tabel (1jt - 50jt)</span>`;
+}
 function kasirAddGmc(t, hp, months){
-  const tr = gmcTier(hp.base || hp.price); if(!tr) return;
+  kasirApplyTM(t);
+  const tr = gmcTierOfHp(hp); if(!tr) return;
   const price = months === 24 ? tr.m24 : tr.m12;
   const key = 'GMC'+months+'::'+hp.key;
   const ex = t.items.find(i=>i.key===key);
-  if(ex){ ex.qty = hp.qty; ex.price = price; ex.base = price; }
+  if(ex){ ex.qty = hp.qty; ex.price = price; ex.base = price; ex.gmcManual = false; }
   else t.items.push({key, no:'GMART-CARE', ds:'GMart Care '+months+' Bulan - '+hp.ds, base: price, price, qty: hp.qty||1, disc:0, discType:'rp', sn:'', bc:''});
+  kasirSyncGmc(t);
   kasirSave(); kasirUpdateBadge(); kasirRenderBody(); kasirRenderTabsLabelsOnly();
 }
 // ---- Potongan Tebus Murah (TM) otomatis ----
@@ -1306,6 +1340,7 @@ function kasirTMHtml(t){
 }
 function kasirCalc(t){
   kasirApplyTM(t);
+  kasirSyncGmc(t);
   let gross = 0, itemDisc = 0;
   t.items.forEach(i=>{ const l = kasirLine(i); gross += l.gross; itemDisc += l.d; });
   const sub = gross - itemDisc;
@@ -1416,6 +1451,18 @@ function kasirUpdateTotals(t){
   const set = (id,v)=>{ const e = document.getElementById(id); if(e) e.textContent = v; };
   set('kSubtotal', kasirRp(c.gross)); set('kItemDisc', '-'+kasirRp(c.itemDisc)); set('kDiscAmt', '-'+kasirRp(c.disc)); set('kAdminAmt', '+'+kasirRp(c.admin)); set('kTotal', kasirRp(c.total));
   t.items.forEach(i=>{ const l = kasirLine(i), sid = i.key.replace(/[^A-Za-z0-9]/g,'_'); set('kSub_'+sid, kasirRp(l.net)); set('kND_'+sid, l.free ? 'GRATIS' : (l.d-l.tm ? 'nego -'+kasirRp(l.d-l.tm) : '') + (l.tm ? ' TM -'+kasirRp(l.tm) : '')); });
+  t.items.forEach(i=>{
+    const sid = i.key.replace(/[^A-Za-z0-9]/g,'_');
+    if(/^GMC(12|24)::/.test(i.key)){
+      set('kGW_'+sid, kasirGmcNote(i));
+      const row = document.querySelector('.kRow[data-key="'+(window.CSS&&CSS.escape?CSS.escape(i.key):i.key)+'"]');
+      const pe = row && row.querySelector('.kPrice'); if(pe && document.activeElement !== pe){ pe.value = i.price; pe.classList.toggle('kPriceChanged', i.price!==i.base); }
+      const qe = row && row.querySelector('.kQty'); if(qe && document.activeElement !== qe) qe.value = i.qty;
+    } else if(/^GAD\./.test(i.no)){
+      const box = document.getElementById('kGB_'+sid);
+      if(box){ box.innerHTML = kasirGmcBoxHtml(i); box.querySelectorAll('.kGmc').forEach(b=>{ b.onclick = ()=> kasirAddGmc(t, i, Number(b.dataset.m)); }); }
+    }
+  });
   const chEl = document.getElementById('kChangeRow'); if(chEl) chEl.innerHTML = kasirChangeHtml(t);
   const tmEl = document.getElementById('kTM'); if(tmEl){ tmEl.innerHTML = kasirTMHtml(t); kasirBindTM(t); }
   kasirRenderTabsLabelsOnly();
@@ -1516,7 +1563,7 @@ function kasirRenderBody(){
 function kasirRenderBodyInner(){
   const body = document.getElementById('kBody'); if(!body) return;
   const k = kasirData(); const t = kasirActive();
-  if(t) kasirApplyTM(t);
+  if(t){ kasirApplyTM(t); kasirSyncGmc(t); }
   if(!t){ body.innerHTML = '<div class="muted">Belum ada transaksi. Klik <b>+ Transaksi baru</b>, atau tekan <b>+ Kasir</b> pada item di tab Cek Stok.</div>'; return; }
   const opt = (list,val,ph)=> `<option value="">${ph}</option>` + list.map(x=>`<option ${x===val?'selected':''}>${escHtml(x)}</option>`).join('');
   const rows = t.items.length ? t.items.map(i=>{
@@ -1538,7 +1585,8 @@ function kasirRenderBodyInner(){
         ${kasirIsTM(i) ? `<button type="button" class="small ${i.free?'':'ghost'} kFree" title="Tandai item TM ini gratis (promo HP)">${i.free ? '\u2713 GRATIS' : 'Free'}</button>` : ''}
         <span class="muted" id="kND_${sid}">${kasirLine(i).free ? 'GRATIS (promo)' : ((kasirLine(i).d-kasirLine(i).tm) ? 'nego -'+kasirRp(kasirLine(i).d-kasirLine(i).tm) : '')+(kasirLine(i).tm ? ' TM -'+kasirRp(kasirLine(i).tm) : '')}</span>
       </div>
-      ${/^GAD\./.test(i.no) ? (()=>{ const tr = gmcTier(i.base||i.price); return tr ? `<div class="kLine" style="margin-top:6px;"><span class="muted">GMart Care (tier ${tr.n}):</span><button class="small ghost kGmc" data-m="12" type="button">+ 12 bln ${kasirRp(tr.m12)}</button><button class="small ghost kGmc" data-m="24" type="button">+ 24 bln ${kasirRp(tr.m24)}</button></div>` : `<div class="muted" style="font-size:12px;margin-top:6px;">GMart Care: harga HP di luar range tabel (1jt - 50jt)</div>`; })() : ''}
+      ${/^GAD\./.test(i.no) ? `<div class="kLine kGmcBox" id="kGB_${sid}" style="margin-top:6px;">${kasirGmcBoxHtml(i)}</div>` : ''}
+      ${/^GMC(12|24)::/.test(i.key) ? `<div class="muted" id="kGW_${sid}" style="font-size:12px;margin-top:4px;">${escHtml(kasirGmcNote(i))}</div>` : ''}
       <div class="kLine kCopyRow" style="margin-top:6px;"><span class="muted">Salin</span>
         <button class="small ghost kCp" data-f="no" type="button">Kode</button>
         ${kasirBarcode(i) ? '<button class="small ghost kCp" data-f="bc" type="button">Barcode</button>' : ''}
@@ -1604,7 +1652,7 @@ function kasirRenderBodyInner(){
     row.querySelector('.kMinus').onclick = ()=> setQty(it.qty-1);
     row.querySelector('.kPlus').onclick = ()=> setQty(it.qty+1);
     qtyEl.onchange = ()=> setQty(Number(qtyEl.value));
-    priceEl.oninput = ()=>{ it.price = Math.max(0, Number(priceEl.value)||0); priceEl.classList.toggle('kPriceChanged', it.price!==it.base); kasirSave(); kasirUpdateTotals(t); };
+    priceEl.oninput = ()=>{ it.price = Math.max(0, Number(priceEl.value)||0); if(/^GMC(12|24)::/.test(it.key)) it.gmcManual = true; priceEl.classList.toggle('kPriceChanged', it.price!==it.base); kasirSave(); kasirUpdateTotals(t); };
     const idEl = row.querySelector('.kItemDisc'), idType = row.querySelector('.kItemDiscType');
     idEl.oninput = ()=>{ it.disc = Math.max(Number(idEl.value)||0, 0); kasirSave(); kasirUpdateTotals(t); };
     idType.onchange = ()=>{ it.discType = idType.value; kasirSave(); kasirUpdateTotals(t); };
