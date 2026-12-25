@@ -430,7 +430,7 @@ const ALL_LOCAL_KEYS = ['priceListSDN','priceList','serialNumber','stockCabang',
 function wipeLocalData(){
   DATA_SETS.forEach(d=>{ state[d.field] = []; state[d.upd] = ''; delete _ver[d.key]; });
   ALL_LOCAL_KEYS.forEach(k=> idbDel(k));
-  clearLeasing(); clearPromoTM(); state.sold = []; state.manual = []; state.manualIdx = {};
+  clearLeasing(); clearPromoTM(); state.sold = []; state.manual = []; state.manualIdx = {}; kasirSyncStop();
   try{ buildIndices(); }catch(e){}
   state.loaded = false; state.pending = 0;
 }
@@ -441,7 +441,7 @@ auth.onAuthStateChanged(user=>{
   if(user && !fresh){ auth.signOut(); return; }
   state.staffMode = !!user;
   if(user){
-    if(_loadedForUid !== user.uid){ _loadedForUid = user.uid; state.tab = 'kasir'; loadAll(); loadLeasing(); loadPromoTM(); loadGmc(); loadSold(); loadManual(); }
+    if(_loadedForUid !== user.uid){ _loadedForUid = user.uid; state.tab = 'kasir'; loadAll(); loadLeasing(); loadPromoTM(); loadGmc(); loadSold(); loadManual(); kasirSyncStart(); }
     else if(state.loaded) render();
   } else {
     _loadedForUid = null; wipeLocalData(); render();
@@ -1083,7 +1083,101 @@ function kasirData(){
   });
   return _kasir;
 }
-function kasirSave(){ try{ localStorage.setItem(KASIR_KEY, JSON.stringify(_kasir)); }catch(e){} }
+// ---- Sinkron kasir antar perangkat ----
+// 1 dokumen kecil kasirSync/data {txns, del:{id:waktu}, ts, by}. Digabung per transaksi (yang 'upd'-nya lebih baru menang),
+// transaksi yang dihapus dicatat di 'del' supaya ikut terhapus di perangkat lain. Tulis ke Firebase ditunda ~2 detik (debounce).
+// Transaksi aktif (k.active) tetap per perangkat dan tidak disinkron.
+const _txH = {}; let _kUnsub = null, _kPushTimer = null, _kRetry = null, _kLastErr = '';
+const _kDevice = (()=>{ try{ let d = localStorage.getItem('kasirDeviceId'); if(!d){ d = Math.random().toString(36).slice(2,8); localStorage.setItem('kasirDeviceId', d); } return d; }catch(e){ return 'x'; } })();
+const _txHash = t => JSON.stringify(t, (key,v)=> (key==='upd' ? undefined : v));
+function kasirStamp(){
+  const k = _kasir; if(!k) return;
+  const now = Date.now(), ids = new Set(); k.del = k.del || {};
+  k.txns.forEach(t=>{ ids.add(t.id); const h = _txHash(t); if(_txH[t.id] !== h){ t.upd = now; _txH[t.id] = _txHash(t); } });
+  Object.keys(_txH).forEach(id=>{ if(!ids.has(id)){ delete _txH[id]; k.del[id] = now; } });
+}
+function kasirMerge(local, remote){
+  const del = Object.assign({}, remote && remote.del || {});
+  Object.keys(local.del||{}).forEach(id=>{ del[id] = Math.max(del[id]||0, local.del[id]); });
+  const byId = {};
+  (remote && remote.txns || []).forEach(t=>{ byId[t.id] = t; });
+  local.txns.forEach(t=>{ const r = byId[t.id]; if(!r || (t.upd||0) >= (r.upd||0)) byId[t.id] = t; });
+  const txns = Object.keys(byId).map(id=>byId[id]).filter(t=> !(del[t.id] && del[t.id] >= (t.upd||0)));
+  const cutoff = Date.now() - 14*86400000; Object.keys(del).forEach(id=>{ if(del[id] < cutoff) delete del[id]; });
+  txns.sort((a,b)=> String(a.id).localeCompare(String(b.id)) );
+  return {txns, del};
+}
+const _kSig = m => (m.txns||[]).map(t=>t.id+':'+(t.upd||0)).sort().join(',') + '|' + Object.keys(m.del||{}).sort().map(id=>id+':'+m.del[id]).join(',');
+function kasirSyncState(st, msg){
+  state.kSync = {st, msg: msg||''};
+  const el = document.getElementById('kSyncStat'); if(!el) return;
+  const map = {off:'Sinkron mati', ok:'\u2601 Tersinkron antar perangkat', sync:'\u2601 Menyinkronkan...', pend:'\u2601 Menunggu kirim...', err:'\u26A0 Sinkron gagal'+(msg?': '+msg:'')+' (dicoba lagi otomatis)'};
+  el.textContent = map[st] || ''; el.style.color = st==='err' ? 'var(--bad, #ff7a7a)' : '';
+}
+function kasirApplyMerged(m){
+  const k = kasirData();
+  const same = _kSig(m) === _kSig(k);
+  if(same) return false;
+  // transaksi yang berubah dari luar: perbarui catatan hash supaya tidak dianggap perubahan lokal
+  k.txns = m.txns; k.del = m.del;
+  Object.keys(_txH).forEach(id=>{ if(!k.txns.some(t=>t.id===id)) delete _txH[id]; });
+  k.txns.forEach(t=>{ _txH[t.id] = _txHash(t); });
+  if(!k.txns.some(t=>t.id===k.active)) k.active = k.txns.length ? k.txns[k.txns.length-1].id : null;
+  try{ localStorage.setItem(KASIR_KEY, JSON.stringify(k)); }catch(e){}
+  kasirUpdateBadge(); kasirSoftRender();
+  return true;
+}
+function kasirSoftRender(tries){
+  if(!document.getElementById('kBody')) return;
+  const a = document.activeElement;
+  if(a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName) && document.getElementById('kBody').contains(a) && (tries||0) < 8){ setTimeout(()=>kasirSoftRender((tries||0)+1), 1200); return; }
+  kasirRenderTabs(); kasirRenderBody(); kasirRenderHits();
+}
+function kasirSchedulePush(){
+  if(!_kUnsub) return;
+  clearTimeout(_kPushTimer); kasirSyncState('pend');
+  _kPushTimer = setTimeout(kasirPush, 2000);
+}
+async function kasirPush(){
+  if(!_kUnsub) return;
+  clearTimeout(_kRetry);
+  const ref = db.collection('kasirSync').doc('data');
+  kasirSyncState('sync');
+  try{
+    let merged = null;
+    await db.runTransaction(async tx=>{
+      const snap = await tx.get(ref);
+      const remote = (snap.exists && snap.data()) || {};
+      merged = kasirMerge(kasirData(), remote);
+      tx.set(ref, JSON.parse(JSON.stringify({txns: merged.txns, del: merged.del, ts: Date.now(), by: _kDevice})));
+    });
+    kasirApplyMerged(merged);
+    kasirSyncState('ok');
+  }catch(e){
+    kasirSyncState('err', (e && (e.code||e.message)) || '');
+    _kRetry = setTimeout(kasirPush, 15000);
+  }
+}
+function kasirSyncStart(){
+  if(_kUnsub) return;
+  kasirData(); _kasir.del = _kasir.del || {};
+  _kasir.txns.forEach(t=>{ if(!t.upd) t.upd = 1; _txH[t.id] = _txHash(t); }); // perubahan lama tidak dianggap baru
+  const ref = db.collection('kasirSync').doc('data');
+  kasirSyncState('sync');
+  _kUnsub = ref.onSnapshot(snap=>{
+    if(snap.metadata && snap.metadata.hasPendingWrites) return;
+    const remote = (snap.exists && snap.data()) || {};
+    const merged = kasirMerge(kasirData(), remote);
+    kasirApplyMerged(merged);
+    if(_kSig(merged) !== _kSig(remote)) kasirSchedulePush(); else kasirSyncState('ok');
+  }, err=>{ kasirSyncState('err', (err && (err.code||err.message)) || ''); });
+}
+function kasirSyncStop(){
+  if(_kUnsub){ try{ _kUnsub(); }catch(e){} _kUnsub = null; }
+  clearTimeout(_kPushTimer); clearTimeout(_kRetry); kasirSyncState('off');
+}
+window.addEventListener('online', ()=>{ if(_kUnsub) kasirSchedulePush(); });
+function kasirSave(){ kasirStamp(); try{ localStorage.setItem(KASIR_KEY, JSON.stringify(_kasir)); }catch(e){} kasirSchedulePush(); }
 function kasirBadge(){ const n = kasirData().txns.length; return n ? ` (${n})` : ''; }
 function kasirUpdateBadge(){
   const el = document.querySelector('.tabs > .tab[data-tab="kasir"]');
@@ -1553,7 +1647,8 @@ let _kQuery = '', _kHits = [], _kTimer = null;
 function kasirView(){
   return `<div class="card">
     <h2>Kasir</h2>
-    <div class="hint">Catatan untuk membantu input ke komputer. Tombol <b>Selesai &amp; kurangi stok</b> mengurangi stok; <b>Batalkan transaksi</b> tidak. Catatan transaksi tersimpan di perangkat ini. Tambah item lewat <b>+ Kasir</b> di tab Cek Stok atau cari di sini.</div>
+    <div class="muted" id="kSyncStat" style="font-size:12px;margin-bottom:4px;">${state.kSync ? '' : ''}</div>
+    <div class="hint">Catatan untuk membantu input ke komputer. Tombol <b>Selesai &amp; kurangi stok</b> mengurangi stok; <b>Batalkan transaksi</b> tidak. Catatan transaksi tersinkron antar perangkat yang sedang login. Tambah item lewat <b>+ Kasir</b> di tab Cek Stok atau cari di sini.</div>
     <div class="tabs catRow" id="kTabs"></div>
     <div class="sWrap"><input type="text" id="kSearch" placeholder="Cari item untuk ditambahkan ke transaksi aktif..." autocomplete="off" value="${escHtml(_kQuery)}"><button type="button" class="sClear" id="kSearchClear" aria-label="Hapus pencarian" title="Hapus pencarian">&times;</button></div>
     <div id="kSearchRes" class="kSearchRes"></div>
@@ -1835,6 +1930,7 @@ function kasirRenderHits(){
   }).join('');
 }
 function bindKasir(){
+  kasirSyncState((state.kSync && state.kSync.st) || (_kUnsub ? 'ok' : 'off'), state.kSync && state.kSync.msg);
   kasirRenderTabs(); kasirRenderBody(); kasirRenderHits();
   const inp = document.getElementById('kSearch');
   bindClear(inp, document.getElementById('kSearchClear'), ()=>{ _kQuery = ''; kasirRenderHits(); });
