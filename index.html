@@ -91,6 +91,7 @@ th{color:var(--muted);font-weight:500;}
 .snRow{display:flex;gap:8px;align-items:center;padding:6px 8px;border:1px solid var(--line);border-radius:8px;margin-top:6px;flex-wrap:wrap;} .snRow.snFifo{border-color:#4caf7d;background:rgba(76,175,125,.14);} .snRow.snSdnx{background:rgba(240,160,32,.14);} .snRow.snSdnx.snFifo{background:rgba(76,175,125,.14);border-color:#f0a020;} .snSdnxChip{border-color:#f0a020;}
 .snRow.snOff{opacity:.6;} .snStrike{text-decoration:line-through;} .snRow input{width:auto;}
 .tgBtn{display:block;width:100%;text-align:left;margin-top:8px;}
+.mnlTag{display:inline-block;font-size:11px;padding:2px 8px;border-radius:999px;background:#3b2a10;color:#ffb347;border:1px solid #6b4a1a;} .mnlOk{background:#10301f;color:#6fe3a0;border-color:#1d6b43;} .mnlForm label{display:block;font-size:12px;margin-top:8px;color:var(--muted);} .mnlForm label input{width:100%;margin-top:3px;} .mnlGrid{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-top:6px;} .mnlGrid input{width:100%;}
 .nOverlay{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:50;display:flex;align-items:center;justify-content:center;padding:12px;overflow:auto;} .nBox{max-height:100%;overflow:auto;} .nBtns{display:flex;gap:8px;justify-content:center;margin-top:10px;}
 .kLine input.kPrice{width:130px;} .kLine input.kQty{width:56px;text-align:center;} .kLine input.kSn{flex:1;min-width:120px;}
 .kSub{margin-left:auto;font-weight:600;white-space:nowrap;}
@@ -147,7 +148,7 @@ let state = {
   filters: {brand:[], jenis:[], tipe:[], harga:[], status:[], xs:[]}, filterOpen: false, pending: 0, loadFail: false,
   query: '', loaded: false, dataVer: 0,
   publicView: 'stok', promotorBrand: null,
-  promoTM: [], promoTMUpdated: '', gmcPhoto: '', gmcUpdated: '', leasingHeader: null, leasingRows: [], leasingUpdated: '', leasingErr: '', skemaQuery: '', skemaProvider: null
+  manual: [], manualIdx: {}, promoTM: [], promoTMUpdated: '', gmcPhoto: '', gmcUpdated: '', leasingHeader: null, leasingRows: [], leasingUpdated: '', leasingErr: '', skemaQuery: '', skemaProvider: null
 };
 
 // ---------------- Firestore helpers ----------------
@@ -298,6 +299,8 @@ async function loadAll(){
 }
 
 function buildIndices(){
+  // baris virtual dari data manual dibuang dulu lalu dibuat ulang di bawah (data file tidak pernah diubah)
+  state.stockCabang = state.stockCabang.filter(x=>!x._manual); state.barcode = state.barcode.filter(x=>!x._manual);
   // Price list baru hanya berisi {itemNo, harga}. Baris format lama (punya gudang/available) tetap dibaca sebagai cadangan.
   const priceMap = {};
   const legacy = {};
@@ -310,6 +313,30 @@ function buildIndices(){
       (legacy[it.itemNo] = legacy[it.itemNo] || []).push(it);
     }
   });
+  const filePrice = Object.assign({}, priceMap);
+  // Data manual (item/barcode/harga/stok yang tidak ada di file). File Excel selalu diutamakan; manual hanya mengisi yang kosong.
+  {
+    const inSC = new Set(state.stockCabang.map(x=>x.itemNo)), inBC = new Set(state.barcode.map(x=>x.itemNo));
+    const inSN = new Set(state.serialNumber.map(x=>x.itemCode)), inLeg = new Set(Object.keys(legacy));
+    const nameOf = {};
+    const nm = (no, d)=>{ if(d && !nameOf[no]) nameOf[no] = d; };
+    state.stockCabang.forEach(x=> nm(x.itemNo, x.deskripsi)); state.serialNumber.forEach(x=> nm(x.itemCode, x.deskripsi));
+    state.barcode.forEach(x=> nm(x.itemNo, x.deskripsi)); Object.keys(legacy).forEach(k=> nm(k, legacy[k][0] && legacy[k][0].deskripsi));
+    state.manualIdx = {};
+    (state.manual||[]).forEach(m=>{
+      const no = m.no; if(!no) return;
+      state.manualIdx[no] = m;
+      const fname = nameOf[no] || '';
+      if(!(priceMap[no] > 0) && Number(m.harga) > 0) priceMap[no] = Number(m.harga);
+      const ds = fname || m.ds || '';
+      const stok = (m.stok||[]).filter(x=> OWN_WAREHOUSES.includes(x.g) && x.a !== '' && x.a != null);
+      if(!inSC.has(no) && (stok.length || !(inSN.has(no) || inBC.has(no) || inLeg.has(no)))){
+        state.stockCabang.push({itemNo: no, deskripsi: ds, own: stok.map(x=>({g:x.g, a:Number(x.a)||0, al:0})), other: [], _manual: true});
+      }
+      if(!inBC.has(no) && m.barcode) state.barcode.push({itemNo: no, deskripsi: ds, barcode: String(m.barcode), _manual: true});
+    });
+    state.fileInfoOf = no => ({ds: nameOf[no]||'', harga: filePrice[no]||0, barcode: inBC.has(no), stok: inSC.has(no)});
+  }
   state.priceMap = priceMap;
   state.serialNumber.forEach(sn=>{ sn._codeL = sn.itemCode.toLowerCase(); sn._dsL = sn.deskripsi.toLowerCase(); sn._snL = sn.serial.toLowerCase(); });
   state.stockCabang.forEach(sc=>{
@@ -376,6 +403,19 @@ async function loadSold(){
   }catch(e){ state.sold = []; }
   if(state.staffMode && state.loaded){ buildIndices(); if(state.tab==='stok') runSearchAndRenderBody(); else if(state.tab==='kasir') kasirRenderBody(); }
 }
+// ---- Data item manual (item/barcode/harga/stok yang tidak lengkap di file) ----
+// 1 dokumen: itemManual/data {items:[{no,ds,harga,barcode,stok:[{g,a}]}]}
+async function loadManual(){
+  try{
+    const snap = await db.collection('itemManual').doc('data').get();
+    state.manual = (snap.exists && snap.data() && Array.isArray(snap.data().items)) ? snap.data().items : [];
+  }catch(e){ state.manual = []; }
+  if(state.staffMode && state.loaded){ buildIndices(); if(state.tab==='stok') runSearchAndRenderBody(); else if(state.tab==='kasir'){ kasirRenderBody(); kasirRenderHits(); } }
+}
+async function saveManual(){
+  const items = (state.manual||[]).map(m=>({no:m.no, ds:m.ds||'', harga:Number(m.harga)||0, barcode:m.barcode||'', stok:(m.stok||[]).map(x=>({g:x.g,a:Number(x.a)||0}))}));
+  await db.collection('itemManual').doc('data').set({items});
+}
 async function saveSold(){
   state.sold = state.sold.slice(0, 500);
   await db.collection('stokSold').doc('log').set({entries: state.sold});
@@ -390,7 +430,7 @@ const ALL_LOCAL_KEYS = ['priceListSDN','priceList','serialNumber','stockCabang',
 function wipeLocalData(){
   DATA_SETS.forEach(d=>{ state[d.field] = []; state[d.upd] = ''; delete _ver[d.key]; });
   ALL_LOCAL_KEYS.forEach(k=> idbDel(k));
-  clearLeasing(); clearPromoTM(); state.sold = [];
+  clearLeasing(); clearPromoTM(); state.sold = []; state.manual = []; state.manualIdx = {};
   try{ buildIndices(); }catch(e){}
   state.loaded = false; state.pending = 0;
 }
@@ -401,7 +441,7 @@ auth.onAuthStateChanged(user=>{
   if(user && !fresh){ auth.signOut(); return; }
   state.staffMode = !!user;
   if(user){
-    if(_loadedForUid !== user.uid){ _loadedForUid = user.uid; state.tab = 'kasir'; loadAll(); loadLeasing(); loadPromoTM(); loadGmc(); loadSold(); }
+    if(_loadedForUid !== user.uid){ _loadedForUid = user.uid; state.tab = 'kasir'; loadAll(); loadLeasing(); loadPromoTM(); loadGmc(); loadSold(); loadManual(); }
     else if(state.loaded) render();
   } else {
     _loadedForUid = null; wipeLocalData(); render();
@@ -880,7 +920,10 @@ function itemCardHtml(rec, idx){
       : `<div class="indentBox">Status: Indent &mdash; tersedia di gudang: ${indentList}</div>`
   ) : '';
   const barcodeLine = rec.barcode ? `<div class="muted" style="margin:-4px 0 10px;">Barcode: ${rec.barcode} ${cpBtn(rec.barcode,'Barcode')}</div>` : '';
-  const body = `${barcodeLine}${plTable}${ownSerialBlocks}${indent}`;
+  const man = state.manualIdx && state.manualIdx[rec.itemNo];
+  const missing = []; if(!rec.barcode) missing.push('Barcode'); if(!(rec.price > 0)) missing.push('Harga');
+  const mnlRow = (state.staffMode && idx !== undefined && (missing.length || man)) ? `<div class="mnlRow" style="margin:-2px 0 8px;">${missing.length ? `<span class="mnlTag">Data kurang: ${missing.join(', ')}</span> ` : ''}${man ? '<span class="mnlTag mnlOk">Ada data manual</span> ' : ''}<button type="button" class="small ghost mnlEdit" data-no="${escHtml(rec.itemNo)}">&#9998; Lengkapi data</button></div>` : '';
+  const body = `${mnlRow}${barcodeLine}${plTable}${ownSerialBlocks}${indent}`;
   const kBtn = (state.staffMode && idx !== undefined) ? `<button class="small ghost kasirAdd" data-idx="${idx}" style="float:right;margin-left:8px;">+ Kasir</button>` : '';
   return `<div class="itemCard">${kBtn}<h3>${rec.deskripsi} <span class="itemNo">(${rec.itemNo})</span>${rec.itemNo ? ' '+cpBtn(rec.itemNo,'Kode item') : ''}</h3>${body}</div>`;
 }
@@ -898,7 +941,7 @@ function runSearchAndRenderBody(){
     return;
   }
   const results = buildResults(q);
-  if(!results.length){ body.innerHTML = state.pending>0 && !hasData ? '<div class="muted">Memuat data...</div>' : '<div class="muted">Tidak ditemukan.</div>'; return; }
+  if(!results.length){ body.innerHTML = state.pending>0 && !hasData ? '<div class="muted">Memuat data...</div>' : '<div class="muted">Tidak ditemukan.</div>'+(state.staffMode ? '<button type="button" class="small ghost mnlNew" style="margin-top:6px;">+ Tambah item manual</button>' : ''); return; }
   const shown = results.slice(0, RESULT_CAP);
   _shownResults = shown;
   let html = shown.map((r,i)=>itemCardHtml(r,i)).join('');
@@ -925,6 +968,10 @@ function bindStok(){
   document.getElementById('resultBody').onclick = (e)=>{
     const cp = e.target.closest && e.target.closest('.cpBtn');
     if(cp){ kasirCopy(cp.dataset.copy, cp.dataset.label); return; }
+    const me = e.target.closest && e.target.closest('.mnlEdit');
+    if(me){ mnlOpen(me.dataset.no); return; }
+    const mn = e.target.closest && e.target.closest('.mnlNew');
+    if(mn){ mnlOpen('', {ds: state.query.trim(), after: ()=>runSearchAndRenderBody()}); return; }
     const b = e.target.closest && e.target.closest('.kasirAdd');
     if(!b) return;
     const rec = _shownResults[Number(b.dataset.idx)];
@@ -1073,6 +1120,85 @@ function kasirChooseTarget(rec){
   ov.onclick = e=>{ if(e.target === ov) ov.remove(); };
   document.getElementById('tgClose').onclick = ()=> ov.remove();
   ov.querySelectorAll('.tgBtn').forEach(b=>{ b.onclick = ()=>{ ov.remove(); kasirAddItem(rec, b.dataset.id); }; });
+}
+function mnlRefresh(no){
+  // harga item yang sudah ada di transaksi terbuka ikut diperbarui kalau sebelumnya kosong
+  const k = kasirData(), price = (state.priceMap||{})[no] || 0; let ch = false;
+  k.txns.forEach(t=> t.items.forEach(i=>{
+    if(i.no === no && !(Number(i.base)>0) && price > 0 && Number(i.price) === Number(i.base)){ i.base = i.price = price; ch = true; }
+  }));
+  if(ch) kasirSave();
+  if(state.tab === 'stok') runSearchAndRenderBody();
+  else if(state.tab === 'kasir'){ kasirRenderTabs(); kasirRenderBody(); kasirRenderHits(); }
+}
+function mnlOpen(no, opts){
+  opts = opts || {};
+  const old = document.getElementById('mnlOverlay'); if(old) old.remove();
+  const ov = document.createElement('div'); ov.id = 'mnlOverlay'; ov.className = 'nOverlay';
+  ov.innerHTML = `<div class="tmBox mnlForm" style="width:min(440px,100%);"><h3 style="margin:0 0 4px;">${no ? 'Lengkapi data item' : 'Tambah item manual'}</h3>
+    <div class="muted" style="font-size:12px;">Data dari file Excel selalu diutamakan: kolom yang sudah ada di file terkunci. Data manual hanya mengisi yang kosong.</div>
+    <label>Kode item<input id="mnlNo" type="text" value="${escHtml(no)}" ${no ? 'readonly' : ''} placeholder="kosongkan = dibuat otomatis" autocomplete="off"></label>
+    <label>Nama item<input id="mnlDs" type="text" autocomplete="off"></label>
+    <label>Harga (Rp)<input id="mnlHarga" type="number" inputmode="numeric" min="0"></label>
+    <label>Barcode<input id="mnlBc" type="text" autocomplete="off"></label>
+    <details style="margin-top:10px;"><summary class="muted">Stok per gudang (opsional)</summary>
+      <div class="mnlGrid">${OWN_WAREHOUSES.map(g=>`<label style="margin:0;">${g}<input type="number" inputmode="numeric" class="mnlStok" data-g="${g}"></label>`).join('')}</div>
+      <div class="muted" style="font-size:12px;margin-top:4px;">Stok manual hanya tampil. Tidak berkurang saat checkout kasir; ubah di sini kalau perlu.</div>
+    </details>
+    <div id="mnlNote" class="muted" style="font-size:12px;margin-top:8px;"></div>
+    <div class="nBtns"><button type="button" id="mnlSave">Simpan</button><button type="button" class="ghost" id="mnlCancel">Batal</button><button type="button" class="ghost" id="mnlDel" style="display:none;">Hapus data manual</button></div></div>`;
+  document.body.appendChild(ov);
+  const $ = id=> document.getElementById(id);
+  const noEl = $('mnlNo'), dsEl = $('mnlDs'), hEl = $('mnlHarga'), bEl = $('mnlBc'), stEls = Array.from(ov.querySelectorAll('.mnlStok'));
+  const cache = {ds: opts.ds || '', harga: '', bc: '', stok: {}};
+  let seeded = '';
+  const codeNow = ()=> (no || noEl.value.trim().toUpperCase());
+  const fileBc = c=>{ const r = (state.barcode||[]).find(x=>x.itemNo===c && !x._manual); return r ? r.barcode : ''; };
+  const fileStok = c=>{ const o = {}; (state.stockCabang||[]).forEach(r=>{ if(r.itemNo===c && !r._manual) (r.own||[]).forEach(x=>{ o[x.g] = (o[x.g]||0) + (Number(x._a0 !== undefined ? x._a0 : x.a)||0); }); }); return o; };
+  const lock = ()=>{
+    const c = codeNow();
+    const fi = (c && state.fileInfoOf) ? state.fileInfoOf(c) : {ds:'',harga:0,barcode:false,stok:false};
+    const prev = c ? (state.manualIdx||{})[c] : null;
+    if(prev && seeded !== c){ seeded = c; cache.ds = prev.ds || cache.ds; cache.harga = prev.harga || ''; cache.bc = prev.barcode || ''; cache.stok = {}; (prev.stok||[]).forEach(x=>{ cache.stok[x.g] = x.a; }); }
+    const setF = (el, locked, fileVal, cacheVal)=>{ el.disabled = !!locked; el.value = locked ? fileVal : cacheVal; };
+    setF(dsEl, fi.ds, fi.ds, cache.ds); setF(hEl, fi.harga > 0, fi.harga, cache.harga); setF(bEl, fi.barcode, fileBc(c), cache.bc);
+    const fs = fi.stok ? fileStok(c) : null;
+    stEls.forEach(el=>{ el.disabled = !!fs; el.value = fs ? (fs[el.dataset.g] != null ? fs[el.dataset.g] : '') : (cache.stok[el.dataset.g] != null ? cache.stok[el.dataset.g] : ''); });
+    const locked = []; if(fi.ds) locked.push('nama'); if(fi.harga > 0) locked.push('harga'); if(fi.barcode) locked.push('barcode'); if(fi.stok) locked.push('stok');
+    $('mnlNote').textContent = locked.length ? 'Sudah ada di file (terkunci): '+locked.join(', ')+'.' : '';
+    $('mnlDel').style.display = prev ? '' : 'none';
+  };
+  dsEl.oninput = ()=>{ cache.ds = dsEl.value; }; hEl.oninput = ()=>{ cache.harga = hEl.value; }; bEl.oninput = ()=>{ cache.bc = bEl.value; };
+  stEls.forEach(el=>{ el.oninput = ()=>{ cache.stok[el.dataset.g] = el.value; }; });
+  if(!no) noEl.oninput = ()=> lock();
+  lock();
+  ov.onclick = e=>{ if(e.target === ov) ov.remove(); };
+  $('mnlCancel').onclick = ()=> ov.remove();
+  const persist = async ()=>{ try{ await saveManual(); }catch(e){ alert('Gagal menyimpan ke Firebase: '+(e.message||e)+'\nData hanya tersimpan sementara di halaman ini.'); } };
+  $('mnlDel').onclick = async ()=>{
+    const c = codeNow(); if(!confirm('Hapus data manual untuk '+c+'?')) return;
+    state.manual = (state.manual||[]).filter(m=>m.no!==c); ov.remove(); buildIndices(); mnlRefresh(c); await persist();
+  };
+  $('mnlSave').onclick = async ()=>{
+    const code = codeNow() || ('MNL-'+Date.now().toString(36).toUpperCase());
+    const fi = state.fileInfoOf ? state.fileInfoOf(code) : {ds:'',harga:0,barcode:false,stok:false};
+    const prev = (state.manualIdx||{})[code] || null;
+    const m = {no: code, ds: fi.ds ? ((prev && prev.ds) || '') : dsEl.value.trim(),
+      harga: fi.harga > 0 ? ((prev && prev.harga) || 0) : (Number(hEl.value) || 0),
+      barcode: fi.barcode ? ((prev && prev.barcode) || '') : bEl.value.trim(),
+      stok: fi.stok ? ((prev && prev.stok) || []) : stEls.filter(el=>el.value !== '').map(el=>({g: el.dataset.g, a: Number(el.value) || 0}))};
+    if(!fi.ds && !m.ds){ alert('Isi nama item dulu (item ini belum ada di file).'); dsEl.focus(); return; }
+    const empty = !m.harga && !m.barcode && !m.stok.length && (fi.ds || !m.ds);
+    if(empty && !prev){ alert('Belum ada data yang diisi.'); return; }
+    state.manual = (state.manual||[]).filter(x=>x.no!==code);
+    if(!empty) state.manual.push(m);
+    ov.remove(); buildIndices(); mnlRefresh(code);
+    if(opts.onSaved){
+      const rec = {itemNo: code, deskripsi: fi.ds || m.ds, barcode: fileBc(code) || m.barcode, price: fi.harga || m.harga, plRows: [], otherGudang: new Map()};
+      opts.onSaved(rec);
+    }
+    await persist();
+  };
 }
 function kasirAddItem(rec, target){
   const k = kasirData();
@@ -1427,10 +1553,11 @@ let _kQuery = '', _kHits = [], _kTimer = null;
 function kasirView(){
   return `<div class="card">
     <h2>Kasir</h2>
-    <div class="hint">Catatan untuk membantu input ke komputer. <b>Tidak mengurangi stok.</b> Tersimpan di perangkat ini saja. Tambah item lewat tombol <b>+ Kasir</b> di tab Cek Stok.</div>
+    <div class="hint">Catatan untuk membantu input ke komputer. Tombol <b>Selesai &amp; kurangi stok</b> mengurangi stok; <b>Batalkan transaksi</b> tidak. Catatan transaksi tersimpan di perangkat ini. Tambah item lewat <b>+ Kasir</b> di tab Cek Stok atau cari di sini.</div>
     <div class="tabs catRow" id="kTabs"></div>
     <div class="sWrap"><input type="text" id="kSearch" placeholder="Cari item untuk ditambahkan ke transaksi aktif..." autocomplete="off" value="${escHtml(_kQuery)}"><button type="button" class="sClear" id="kSearchClear" aria-label="Hapus pencarian" title="Hapus pencarian">&times;</button></div>
     <div id="kSearchRes" class="kSearchRes"></div>
+    <div style="margin:4px 0 8px;"><button type="button" class="small ghost mnlNew" id="kMnlNew">+ Item manual</button></div>
     <div id="kBody"></div>
   </div>`;
 }
@@ -1496,6 +1623,7 @@ function kasirPlanDeduct(t){
     const sc = state.cabangIndex[i.no] || [];
     const sers = state.serialIndex[i.no] || [];
     if(!sc.length && !sers.length){ skipped.push(i.ds); return; }
+    if(sc.length && sc.every(r=>r._manual) && !sers.length){ skipped.push(i.ds+' (item manual)'); return; }
     const byG = {}; // gudang -> {qty, sns}
     (i.sns||[]).forEach(s=>{
       const row = sers.find(x=>x.serial===s);
@@ -1591,7 +1719,8 @@ function kasirRenderBodyInner(){
         <button class="small ghost kCp" data-f="no" type="button">Kode</button>
         ${kasirBarcode(i) ? '<button class="small ghost kCp" data-f="bc" type="button">Barcode</button>' : ''}
         <button class="small ghost kCp" data-f="price" type="button">Harga</button>
-        <button class="small ghost kCp" data-f="net" type="button">Total</button></div>
+        <button class="small ghost kCp" data-f="net" type="button">Total</button>
+        ${(i.no && i.no !== 'GMART-CARE' && (!kasirBarcode(i) || !(Number(i.base)>0) || (state.manualIdx||{})[i.no])) ? `<button class="small ghost kMnl" type="button">&#9998; Lengkapi data</button>` : ''}</div>
       ${/^GAD\./.test(i.no) && (state.promoTM||[]).length ? `<div class="kLine" style="margin-top:6px;"><button class="small ghost kPickTM" type="button">Pilih paket TM</button></div>` : ''}
       ${(()=>{ const has = (state.serialIndex[i.no]||[]).some(sn=>OWN_WAREHOUSES.includes(sn.gudang)); if(!has && !(i.sns||[]).length) return ''; return `<div class="kLine" style="margin-top:6px;"><button class="small ghost kPickSN" type="button">Pilih SN</button>${(i.sns||[]).map(s=>{ const g = ((state.serialIndex[i.no]||[]).find(x=>x.serial===s)||{}).gudang; return `<span class="snChip ${isSdnx(g)?'snSdnxChip':''}">${escHtml(s)}${isSdnx(g) ? sdnxBadge() : ''} <button type="button" class="cpBtn kCpSn" data-sn="${escHtml(s)}">Salin</button></span>`; }).join('')}</div>`; })()}
       <div class="kLine" style="margin-top:6px;"><input type="text" class="kSn" placeholder="SN / IMEI / keterangan (opsional)" value="${escHtml(i.sn)}"></div>
@@ -1664,6 +1793,7 @@ function kasirRenderBodyInner(){
       else if(f === 'price') kasirCopy(Math.round(l.net / (Number(it.qty)||1)), 'Harga satuan (setelah potongan)');
       else kasirCopy(l.net, 'Total baris');
     }; });
+    const mb = row.querySelector('.kMnl'); if(mb) mb.onclick = ()=> mnlOpen(it.no);
     const pt = row.querySelector('.kPickTM'); if(pt) pt.onclick = ()=> kasirPickTM(t, it);
     const ps = row.querySelector('.kPickSN'); if(ps) ps.onclick = ()=> kasirPickSN(t, it);
     row.querySelectorAll('.kCpSn').forEach(b=>{ b.onclick = ()=> kasirCopy(b.dataset.sn, 'SN'); });
@@ -1694,7 +1824,7 @@ function kasirRenderHits(){
   // Ready & Ready-Indent paling atas, lalu Indent, terakhir yang kosong
   const rank = {'ready':0,'ready-indent':0,'indent':1,'':2};
   _kHits = buildResults(q).map((r,i)=>({r,i,k:rank[recStatus(r)]})).sort((a,b)=>a.k-b.k||a.i-b.i).slice(0, 8).map(x=>x.r);
-  if(!_kHits.length){ box.innerHTML = '<div class="muted">Tidak ditemukan.</div>'; return; }
+  if(!_kHits.length){ box.innerHTML = '<div class="muted">Tidak ditemukan.</div><button type="button" class="small ghost mnlNew" style="margin-top:6px;">+ Tambah item manual</button>'; return; }
   const stLabel = {'ready':'Ready','ready-indent':'Ready-Indent','indent':'Indent','':'Kosong'};
   box.innerHTML = _kHits.map((r,i)=>{
     const stok = r.plRows.reduce((a,x)=>a+(Number(x.available)||0),0);
@@ -1709,7 +1839,10 @@ function bindKasir(){
   const inp = document.getElementById('kSearch');
   bindClear(inp, document.getElementById('kSearchClear'), ()=>{ _kQuery = ''; kasirRenderHits(); });
   inp.oninput = ()=>{ _kQuery = inp.value; clearTimeout(_kTimer); _kTimer = setTimeout(kasirRenderHits, 200); };
+  document.getElementById('kMnlNew').onclick = ()=> mnlOpen('', {ds: _kQuery.trim(), onSaved: rec=> kasirChooseTarget(rec)});
   document.getElementById('kSearchRes').onclick = (e)=>{
+    const mn = e.target.closest && e.target.closest('.mnlNew');
+    if(mn){ mnlOpen('', {ds: _kQuery.trim(), onSaved: rec=> kasirChooseTarget(rec)}); return; }
     const b = e.target.closest && e.target.closest('.kHitAdd'); if(!b) return;
     const rec = _kHits[Number(b.dataset.i)];
     if(rec){
