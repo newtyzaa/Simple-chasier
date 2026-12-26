@@ -396,10 +396,24 @@ async function loadGmc(){
 // Catatan kecil di 1 dokumen: stokSold/log {entries:[...]}. Data stok asli dari file tidak pernah diubah;
 // stok tampil = stok file - catatan terjual. Upload Stock Available / SN baru menghapus pengaruh catatan lama.
 state.sold = [];
+// Catatan terjual yang berumur > 7 hari dihapus, TETAPI hanya yang sudah tidak berpengaruh ke stok/SN
+// (dibatalkan, atau sudah tertimpa upload Stock Available / Serial Number baru). Yang masih mengurangi stok tetap disimpan.
+const SOLD_TTL = 7*86400000;
+function soldPrune(list){
+  const cut = Date.now() - SOLD_TTL;
+  return list.filter(e=>{
+    if((e.ts||0) >= cut) return true;
+    const stok = !e.undone && !e.stockReset;
+    const sn = !e.undone && !e.snReset && (e.items||[]).some(it=>(it.sns||[]).length);
+    return stok || sn;
+  });
+}
 async function loadSold(){
   try{
     const snap = await db.collection('stokSold').doc('log').get();
     state.sold = (snap.exists && snap.data() && Array.isArray(snap.data().entries)) ? snap.data().entries : [];
+    const pr = soldPrune(state.sold);
+    if(pr.length !== state.sold.length){ state.sold = pr; saveSold().catch(()=>{}); }
   }catch(e){ state.sold = []; }
   if(state.staffMode && state.loaded){ buildIndices(); if(state.tab==='stok') runSearchAndRenderBody(); else if(state.tab==='kasir') kasirRenderBody(); }
 }
@@ -417,7 +431,7 @@ async function saveManual(){
   await db.collection('itemManual').doc('data').set({items});
 }
 async function saveSold(){
-  state.sold = state.sold.slice(0, 500);
+  state.sold = soldPrune(state.sold).slice(0, 500);
   await db.collection('stokSold').doc('log').set({entries: state.sold});
 }
 function clearLeasing(){
@@ -1087,6 +1101,10 @@ function kasirData(){
 // 1 dokumen kecil kasirSync/data {txns, del:{id:waktu}, ts, by}. Digabung per transaksi (yang 'upd'-nya lebih baru menang),
 // transaksi yang dihapus dicatat di 'del' supaya ikut terhapus di perangkat lain. Tulis ke Firebase ditunda ~2 detik (debounce).
 // Transaksi aktif (k.active) tetap per perangkat dan tidak disinkron.
+const KASIR_TTL = 7*86400000; // transaksi yang tidak diubah 7 hari dihapus otomatis
+const kasirIdTime = id => parseInt(String(id).slice(0,-4), 36) || Date.now();
+const _txAge = t => (t.upd || kasirIdTime(t.id));
+let _kPruneTimer = null;
 const _txH = {}; let _kUnsub = null, _kPushTimer = null, _kRetry = null, _kLastErr = '';
 const _kDevice = (()=>{ try{ let d = localStorage.getItem('kasirDeviceId'); if(!d){ d = Math.random().toString(36).slice(2,8); localStorage.setItem('kasirDeviceId', d); } return d; }catch(e){ return 'x'; } })();
 const _txHash = t => JSON.stringify(t, (key,v)=> (key==='upd' ? undefined : v));
@@ -1102,7 +1120,8 @@ function kasirMerge(local, remote){
   const byId = {};
   (remote && remote.txns || []).forEach(t=>{ byId[t.id] = t; });
   local.txns.forEach(t=>{ const r = byId[t.id]; if(!r || (t.upd||0) >= (r.upd||0)) byId[t.id] = t; });
-  const txns = Object.keys(byId).map(id=>byId[id]).filter(t=> !(del[t.id] && del[t.id] >= (t.upd||0)));
+  const maxAge = Date.now() - KASIR_TTL;
+  const txns = Object.keys(byId).map(id=>byId[id]).filter(t=> _txAge(t) >= maxAge && !(del[t.id] && del[t.id] >= (t.upd||0)));
   const cutoff = Date.now() - 14*86400000; Object.keys(del).forEach(id=>{ if(del[id] < cutoff) delete del[id]; });
   txns.sort((a,b)=> String(a.id).localeCompare(String(b.id)) );
   return {txns, del};
@@ -1125,6 +1144,14 @@ function kasirApplyMerged(m){
   if(!k.txns.some(t=>t.id===k.active)) k.active = k.txns.length ? k.txns[k.txns.length-1].id : null;
   try{ localStorage.setItem(KASIR_KEY, JSON.stringify(k)); }catch(e){}
   kasirUpdateBadge(); kasirSoftRender();
+  return true;
+}
+function kasirPrune(){
+  const k = kasirData(), cut = Date.now() - KASIR_TTL, before = k.txns.length;
+  k.txns = k.txns.filter(t=> _txAge(t) >= cut);
+  if(k.txns.length === before) return false;
+  if(!k.txns.some(t=>t.id===k.active)) k.active = k.txns.length ? k.txns[k.txns.length-1].id : null;
+  kasirSave(); kasirUpdateBadge(); kasirSoftRender();
   return true;
 }
 function kasirSoftRender(tries){
@@ -1161,7 +1188,8 @@ async function kasirPush(){
 function kasirSyncStart(){
   if(_kUnsub) return;
   kasirData(); _kasir.del = _kasir.del || {};
-  _kasir.txns.forEach(t=>{ if(!t.upd) t.upd = 1; _txH[t.id] = _txHash(t); }); // perubahan lama tidak dianggap baru
+  _kasir.txns.forEach(t=>{ if(!t.upd) t.upd = kasirIdTime(t.id); _txH[t.id] = _txHash(t); }); // perubahan lama tidak dianggap baru
+  kasirPrune(); clearInterval(_kPruneTimer); _kPruneTimer = setInterval(kasirPrune, 30*60*1000);
   const ref = db.collection('kasirSync').doc('data');
   kasirSyncState('sync');
   _kUnsub = ref.onSnapshot(snap=>{
@@ -1174,7 +1202,7 @@ function kasirSyncStart(){
 }
 function kasirSyncStop(){
   if(_kUnsub){ try{ _kUnsub(); }catch(e){} _kUnsub = null; }
-  clearTimeout(_kPushTimer); clearTimeout(_kRetry); kasirSyncState('off');
+  clearTimeout(_kPushTimer); clearTimeout(_kRetry); clearInterval(_kPruneTimer); kasirSyncState('off');
 }
 window.addEventListener('online', ()=>{ if(_kUnsub) kasirSchedulePush(); });
 function kasirSave(){ kasirStamp(); try{ localStorage.setItem(KASIR_KEY, JSON.stringify(_kasir)); }catch(e){} kasirSchedulePush(); }
@@ -1648,7 +1676,7 @@ function kasirView(){
   return `<div class="card">
     <h2>Kasir</h2>
     <div class="muted" id="kSyncStat" style="font-size:12px;margin-bottom:4px;">${state.kSync ? '' : ''}</div>
-    <div class="hint">Catatan untuk membantu input ke komputer. Tombol <b>Selesai &amp; kurangi stok</b> mengurangi stok; <b>Batalkan transaksi</b> tidak. Catatan transaksi tersinkron antar perangkat yang sedang login. Tambah item lewat <b>+ Kasir</b> di tab Cek Stok atau cari di sini.</div>
+    <div class="hint">Catatan untuk membantu input ke komputer. Tombol <b>Selesai &amp; kurangi stok</b> mengurangi stok; <b>Batalkan transaksi</b> tidak. Catatan transaksi tersinkron antar perangkat yang sedang login dan dihapus otomatis kalau tidak diubah 7 hari. Tambah item lewat <b>+ Kasir</b> di tab Cek Stok atau cari di sini.</div>
     <div class="tabs catRow" id="kTabs"></div>
     <div class="sWrap"><input type="text" id="kSearch" placeholder="Cari item untuk ditambahkan ke transaksi aktif..." autocomplete="off" value="${escHtml(_kQuery)}"><button type="button" class="sClear" id="kSearchClear" aria-label="Hapus pencarian" title="Hapus pencarian">&times;</button></div>
     <div id="kSearchRes" class="kSearchRes"></div>
