@@ -575,12 +575,12 @@ function render(){
     if(state.publicView==='promotor') bindPromotor(); else bindStok();
   } else {
     app.innerHTML = `
-      <div class="tabs">${state.role === 'sdnx' ? tabBtn('stok','Cek Stok SDNX') : tabBtn('stok','Cek Stok')+tabBtn('skema','Skema Leasing')+tabBtn('kasir','Kasir'+kasirBadge())+tabBtn('upload','Upload Excel')}</div>
+      <div class="tabs">${state.role === 'sdnx' ? tabBtn('stok','Cek Stok SDNX') : tabBtn('stok','Cek Stok')+tabBtn('promotor','Stock Promotor')+tabBtn('skema','Skema Leasing')+tabBtn('kasir','Kasir'+kasirBadge())+tabBtn('upload','Upload Excel')}</div>
       <div id="tabBody"></div>`;
     if(state.role === 'sdnx') state.tab = 'stok';
-    document.getElementById('tabBody').innerHTML = state.tab === 'stok' ? stokView() : (state.tab === 'skema' ? skemaView() : (state.tab === 'kasir' ? kasirView() : uploadView()));
+    document.getElementById('tabBody').innerHTML = state.tab === 'stok' ? stokView() : (state.tab === 'promotor' ? promotorView() : state.tab === 'skema' ? skemaView() : (state.tab === 'kasir' ? kasirView() : uploadView()));
     document.querySelectorAll('.tabs > .tab').forEach(el=>el.onclick=()=>{ state.tab = el.dataset.tab; render(); });
-    if(state.tab==='stok') bindStok(); if(state.tab==='skema') bindSkema(); if(state.tab==='kasir') bindKasir(); if(state.tab==='upload') bindUpload();
+    if(state.tab==='stok') bindStok(); if(state.tab==='promotor') bindPromotor(); if(state.tab==='skema') bindSkema(); if(state.tab==='kasir') bindKasir(); if(state.tab==='upload') bindUpload();
   }
   renderLoginOverlay();
 }
@@ -834,10 +834,17 @@ function promotorView(){
     <h2>Stock Promotor &mdash; Gadget (GAD)</h2>
     <div class="hint">Pilih brand untuk melihat stock yang ready di gudang sendiri.</div>
     <div class="tabs catRow" id="brandChips">${chips || '<span class="muted">Belum ada data stok.</span>'}</div>
+    ${(state.promotorBrand && promotorRows(state.promotorBrand).length) ? '<div style="margin:8px 0;"><button type="button" class="small ghost" id="pmCopyAll">Salin daftar stock (untuk dikirim)</button></div>' : ''}
     ${tableHtml}
   </div>`;
 }
+function promotorCopyText(brand){
+  const rows = promotorRows(brand), d = new Date(), pad = n=>String(n).padStart(2,'0');
+  const tgl = pad(d.getDate())+'/'+pad(d.getMonth()+1)+'/'+d.getFullYear()+' '+pad(d.getHours())+':'+pad(d.getMinutes());
+  return 'STOCK '+gadBrandName(brand).toUpperCase()+' - '+tgl+'\n'+rows.map(r=> '- '+r.deskripsi+' | Stok '+r.available+(r.harga ? ' | Rp'+Number(r.harga).toLocaleString('id-ID') : '')).join('\n');
+}
 function bindPromotor(){
+  const pc = document.getElementById('pmCopyAll'); if(pc) pc.onclick = ()=> kasirCopy(promotorCopyText(state.promotorBrand), 'Daftar stock');
   const tw = document.querySelector('.card .tablewrap');
   if(tw) tw.onclick = (e)=>{
     const cp = e.target.closest && e.target.closest('.cpBtn'); if(cp){ kasirCopy(cp.dataset.copy, cp.dataset.label); return; }
@@ -1692,7 +1699,7 @@ function kasirCalc(t){
 }
 function kasirCopy(text, label){
   text = String(text);
-  const ok = ()=> kasirToast(label+' disalin: '+text);
+  const ok = ()=> kasirToast(label+' disalin'+(text.length <= 60 ? ': '+text : ''));
   const fb = ()=>{
     try{
       const ta = document.createElement('textarea'); ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
