@@ -151,6 +151,39 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--amber);b
   header h1{font-size:15px;}
 }
 @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important;}}
+
+/* ===== Desktop & konfirmasi ===== */
+.ckOverlay{align-items:center;animation:fadeIn .15s ease both;} @keyframes fadeIn{from{opacity:0;}to{opacity:1;}}
+.ckBox{width:min(540px,100%);max-height:calc(100vh - 24px);display:flex;flex-direction:column;background:var(--panel);border:1px solid var(--line);border-radius:18px;box-shadow:0 20px 50px rgba(0,0,0,.45);animation:fadeUp .2s ease both;overflow:hidden;}
+.ckHead{display:flex;align-items:center;gap:12px;padding:16px 18px;border-bottom:1px solid var(--line);} .ckHead h3{margin:0;font-size:17px;} .ckMeta{font-size:12.5px;color:var(--muted);margin-top:2px;}
+.ckIcon{width:38px;height:38px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:18px;background:rgba(76,175,125,.18);color:var(--ok);flex:none;} .ckBox:has(.ckWarn) .ckIcon{background:rgba(224,168,64,.2);color:var(--amber);}
+.ckBody{padding:12px 18px;overflow:auto;flex:1;}
+.ckSec{font-size:11.5px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:12px 0 6px;font-weight:600;}
+.ckItem{display:flex;justify-content:space-between;gap:12px;padding:8px 0;border-bottom:1px dashed var(--line);font-size:14px;} .ckItemName{min-width:0;overflow-wrap:anywhere;} .ckItemPrice{text-align:right;flex:none;} .ckItemPrice small{display:block;color:var(--muted);font-size:11.5px;} .ckFree{color:var(--ok);}
+.ckSn{display:flex;flex-wrap:wrap;gap:4px;margin-top:4px;} .ckSnChip{font-size:11px;padding:2px 7px;border-radius:6px;background:var(--inset);border:1px solid var(--line);color:var(--muted);font-family:ui-monospace,Menlo,monospace;}
+.ckTotal{display:flex;justify-content:space-between;align-items:baseline;margin-top:10px;padding:10px 12px;border-radius:12px;background:var(--inset);} .ckTotal span{font-weight:600;} .ckTotal b{font-size:22px;color:var(--amber);}
+.ckRow{display:flex;justify-content:space-between;padding:6px 12px 0;font-size:14px;} .ckOk{color:var(--ok);} .ckBad{color:var(--warn);}
+.ckStokItem{padding:8px 10px;border:1px solid var(--line);border-radius:10px;margin-bottom:6px;background:var(--card2);} .ckStokName{font-size:13px;font-weight:600;margin-bottom:4px;overflow-wrap:anywhere;}
+.ckStokRow{display:flex;align-items:center;flex-wrap:wrap;gap:8px;font-size:13px;padding:2px 0;} .ckG{color:var(--muted);} .ckG.sdnx{color:var(--amber);font-weight:600;} .ckMinus{font-weight:700;color:var(--warn);}
+.ckWarn{margin-top:10px;padding:10px 12px;border-radius:12px;background:rgba(224,168,64,.14);border:1px solid rgba(224,168,64,.45);font-size:13px;} .ckWarn b{display:block;margin-bottom:3px;color:var(--amber);}
+.ckSkip{margin-top:8px;font-size:12px;color:var(--muted);}
+.ckBtns{display:flex;gap:10px;padding:14px 18px;border-top:1px solid var(--line);background:var(--card2);} .ckBtns button{flex:1;padding:12px;font-size:15px;} .ckBtns #ckYes{flex:2;}
+@media(max-width:720px){ .ckOverlay{align-items:flex-end;padding:0;} .ckBox{width:100%;max-height:92vh;border-radius:18px 18px 0 0;} }
+html[data-theme=light] .ckWarn b{color:#8a5600;}
+@media(min-width:1000px){
+  main{max-width:1280px;padding:24px 24px 60px;}
+  #app.hasNav{display:grid;grid-template-columns:208px minmax(0,1fr);gap:22px;align-items:start;}
+  #app.hasNav .mainTabs{position:sticky;top:78px;flex-direction:column;gap:6px;margin:0;padding:10px;background:var(--panel);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);overflow:visible;}
+  #app.hasNav .mainTabs .tab{display:flex;align-items:center;gap:11px;padding:11px 14px;border:1px solid transparent;border-radius:11px;font-size:14px;white-space:normal;}
+  #app.hasNav .mainTabs .tab .tabIcon{display:block;width:19px;height:19px;flex:none;}
+  #app.hasNav .mainTabs .tab:hover{background:var(--inset);}
+  #app.hasNav .mainTabs .tab.active{background:var(--amber-dim);color:var(--amber);border-color:transparent;font-weight:600;}
+  #resultBody{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start;} #resultBody > :not(.itemCard){grid-column:1/-1;} #resultBody .itemCard{margin:0;}
+  .kGrid{display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:20px;align-items:start;}
+  .kRight{position:sticky;top:78px;padding:14px;background:var(--card2);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);}
+  .kRight .kTotals{margin-top:0;border:none;padding:0;background:transparent;} .kRight .kBtns{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;} .kRight .kBtns #kDone{grid-column:1/-1;order:-1;padding:13px;font-size:15px;}
+  .kBar{display:none;}
+}
 </style>
 </head>
 <body>
@@ -626,6 +659,7 @@ function render(){
   const hSub = document.getElementById('hSub'); if(hSub) hSub.textContent = state.staffMode ? (state.role === 'sdnx' ? 'Akun SDNX \u00B7 hanya baca' : 'Akun utama') : '';
   const sd = document.getElementById('syncDot'); if(sd) sd.style.display = (state.staffMode && state.role === 'main') ? '' : 'none';
   const app = document.getElementById('app');
+  app.classList.toggle('hasNav', !!state.staffMode);
   if(!state.staffMode){
     staffBtn.style.display = 'none';
     app.innerHTML = '<div class="card"><h2>Kasir &amp; Stok pribadi</h2><div class="muted">Silakan masuk dengan akun pribadi untuk membuka data.</div></div>';
@@ -1953,13 +1987,52 @@ function kasirPlanDeduct(t){
   });
   return {lines, warns, skipped};
 }
+function kasirConfirmCheckout(t, plan){
+  return new Promise(resolve=>{
+    const old = document.getElementById('ckOverlay'); if(old) old.remove();
+    const c = kasirCalc(t);
+    const rp = kasirRp;
+    const metaBits = [t.sales ? 'Sales: <b>'+escHtml(t.sales)+'</b>' : '', t.bayar ? escHtml(t.bayar) : '', t.cust ? 'Cust: <b>'+escHtml(t.cust)+'</b>' : ''].filter(Boolean);
+    const itemRows = t.items.map(i=>{
+      const l = kasirLine(i), q = Number(i.qty)||1;
+      const sub = l.free ? '<span class="ckFree">GRATIS</span>' : rp(l.net);
+      const unit = l.free ? '' : (q > 1 ? q+' \u00D7 '+rp(Math.round(l.net/q)) : '');
+      return `<div class="ckItem"><div class="ckItemName">${escHtml(i.ds)}${i.sns && i.sns.length ? `<div class="ckSn">${i.sns.map(x=>'<span class="ckSnChip">'+escHtml(x)+'</span>').join('')}</div>` : ''}</div><div class="ckItemPrice"><b>${sub}</b>${unit ? '<small>'+unit+'</small>' : ''}</div></div>`;
+    }).join('');
+    const byItem = {}; plan.lines.forEach(l=>{ (byItem[l.no] = byItem[l.no] || {ds: l.ds, rows: []}).rows.push(l); });
+    const stokHtml = plan.lines.length ? Object.keys(byItem).map(no=>`<div class="ckStokItem"><div class="ckStokName">${escHtml(byItem[no].ds)}</div>${byItem[no].rows.map(l=>`<div class="ckStokRow"><span class="ckG ${isSdnx(l.g)?'sdnx':''}">${escHtml(l.g)}${isSdnx(l.g) ? sdnxBadge() : ''}</span><span class="ckMinus">\u2212${l.qty}</span>${l.sns.length ? `<span class="ckSn">${l.sns.map(x=>'<span class="ckSnChip">'+escHtml(x)+'</span>').join('')}</span>` : ''}</div>`).join('')}</div>`).join('') : '<div class="muted">Tidak ada item yang mengurangi stok.</div>';
+    const paid = Number(t.paid)||0;
+    const payRow = paid > 0 ? `<div class="ckRow"><span>Uang diterima</span><b>${rp(paid)}</b></div><div class="ckRow"><span>${paid >= c.total ? 'Kembalian' : 'Kurang'}</span><b class="${paid >= c.total ? 'ckOk' : 'ckBad'}">${rp(Math.abs(paid - c.total))}</b></div>` : '';
+    const hasWarn = plan.warns.length > 0;
+    const ov = document.createElement('div'); ov.id = 'ckOverlay'; ov.className = 'nOverlay ckOverlay';
+    ov.innerHTML = `<div class="ckBox" role="dialog" aria-modal="true" aria-label="Konfirmasi checkout">
+      <div class="ckHead"><div class="ckIcon">${hasWarn ? '!' : '\u2713'}</div><div><h3>Konfirmasi checkout</h3><div class="ckMeta">${metaBits.join(' \u00B7 ') || 'Transaksi'}</div></div></div>
+      <div class="ckBody">
+        <div class="ckSec">Item (${t.items.length})</div>
+        <div class="ckItems">${itemRows}</div>
+        <div class="ckTotal"><span>TOTAL</span><b>${rp(c.total)}</b></div>
+        ${payRow}
+        <div class="ckSec">Stok yang akan dikurangi</div>
+        <div class="ckStok">${stokHtml}</div>
+        ${hasWarn ? `<div class="ckWarn"><b>Perhatian</b>${plan.warns.map(w=>'<div>\u2022 '+escHtml(w)+'</div>').join('')}</div>` : ''}
+        ${plan.skipped.length ? `<div class="ckSkip">Tidak dikurangi (tanpa data stok): ${plan.skipped.map(escHtml).join(', ')}</div>` : ''}
+      </div>
+      <div class="ckBtns"><button type="button" class="ghost" id="ckNo">Batal</button><button type="button" id="ckYes">${hasWarn ? 'Tetap lanjut &amp; kurangi stok' : 'Selesai &amp; kurangi stok'}</button></div>
+    </div>`;
+    document.body.appendChild(ov);
+    const done = v=>{ document.removeEventListener('keydown', onKey); ov.remove(); resolve(v); };
+    const onKey = e=>{ if(e.key === 'Escape') done(false); };
+    document.addEventListener('keydown', onKey);
+    ov.onclick = e=>{ if(e.target === ov) done(false); };
+    document.getElementById('ckNo').onclick = ()=> done(false);
+    document.getElementById('ckYes').onclick = ()=> done(true);
+    document.getElementById('ckYes').focus();
+  });
+}
 async function kasirCheckout(t, removeTxn){
   if(!t.items.length){ removeTxn(); return; }
   const plan = kasirPlanDeduct(t);
-  let msg = 'Selesai & kurangi stok?\n\n' + (plan.lines.length ? plan.lines.map(l=>'- '+l.ds+' x'+l.qty+' dari '+l.g+(l.sns.length ? ' (SN: '+l.sns.join(', ')+')' : '')).join('\n') : 'Tidak ada item yang mengurangi stok.');
-  if(plan.skipped.length) msg += '\n\nTidak ada data stok (tidak dikurangi): '+plan.skipped.join(', ');
-  if(plan.warns.length) msg += '\n\nPERINGATAN:\n'+plan.warns.join('\n')+'\nTetap lanjut?';
-  if(!confirm(msg)) return;
+  if(!(await kasirConfirmCheckout(t, plan))) return;
   if(plan.lines.length){
     const entry = {id: 'e'+Date.now(), ts: Date.now(), sales: t.sales||'', cust: t.cust||'', bayar: t.bayar||'', total: kasirCalc(t).total, items: plan.lines};
     state.sold.unshift(entry);
@@ -2035,6 +2108,7 @@ function kasirRenderBodyInner(){
   }).join('') : '<div class="muted" style="padding:8px 0;">Belum ada item. Tambahkan lewat tombol <b>+ Kasir</b> di tab Cek Stok.</div>';
   const c = kasirCalc(t);
   body.innerHTML = `
+    <div class="kGrid"><div class="kLeft">
     <div class="kLine" style="margin-bottom:10px;">
       <select id="kSales">${opt(KASIR_SALES,t.sales,'Pilih sales')}</select>
       <select id="kBayar">${opt(KASIR_BAYAR,t.bayar,'Metode pembayaran')}</select>
@@ -2043,6 +2117,7 @@ function kasirRenderBodyInner(){
     <div id="kTM" class="kTM">${kasirTMHtml(t)}</div>
     ${state.gmcPhoto ? `<details class="kTM"><summary>Lihat tabel GMart Care (foto)</summary><img src="${state.gmcPhoto}" style="max-width:100%;margin-top:8px;border-radius:8px;"></details>` : ''}
     ${rows}
+    </div><div class="kRight">
     <div class="kTotals">
       <div class="kLine"><span>Subtotal</span><span class="kSub" id="kSubtotal">${kasirRp(c.sub)}</span></div>
       <div class="kLine"><span>Potongan nego (per item)</span><span class="kSub" id="kItemDisc">-${kasirRp(c.itemDisc)}</span></div>
@@ -2067,6 +2142,7 @@ function kasirRenderBodyInner(){
       <button type="button" id="kDone">Selesai & kurangi stok</button>
       <button type="button" id="kCancel" class="kDanger">Batalkan transaksi</button>
     </div>
+    </div></div>
     ${t.items.length ? `<div class="kBar"><div class="bTot"><small id="kBarInfo">${t.items.length} item</small><b id="kBarTotal">${kasirRp(c.total)}</b></div><button type="button" id="kDone2">Selesai &amp; kurangi stok</button></div>` : ''}`;
   const sel = (id,fn)=>{ const e = document.getElementById(id); if(e) e.onchange = fn; };
   sel('kSales', e=>{ t.sales = e.target.value; kasirSave(); kasirRenderTabsLabelsOnly(); });
