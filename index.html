@@ -324,6 +324,8 @@ function buildIndices(){
     state.stockCabang.forEach(x=> nm(x.itemNo, x.deskripsi)); state.serialNumber.forEach(x=> nm(x.itemCode, x.deskripsi));
     state.barcode.forEach(x=> nm(x.itemNo, x.deskripsi)); Object.keys(legacy).forEach(k=> nm(k, legacy[k][0] && legacy[k][0].deskripsi));
     state.manualIdx = {};
+    const ovr = new Set(); // item tanpa SN yang barcode-nya dikoreksi manual (menggantikan barcode dari file)
+    const fileBc = {}; state.barcode.forEach(b=>{ if(!(b.itemNo in fileBc)) fileBc[b.itemNo] = b.barcode; });
     (state.manual||[]).forEach(m=>{
       const no = m.no; if(!no) return;
       state.manualIdx[no] = m;
@@ -334,9 +336,15 @@ function buildIndices(){
       if(!inSC.has(no) && (stok.length || !(inSN.has(no) || inBC.has(no) || inLeg.has(no)))){
         state.stockCabang.push({itemNo: no, deskripsi: ds, own: stok.map(x=>({g:x.g, a:Number(x.a)||0, al:0})), other: [], _manual: true});
       }
-      if(!inBC.has(no) && m.barcode) state.barcode.push({itemNo: no, deskripsi: ds, barcode: String(m.barcode), _manual: true});
+      // item tanpa SN: barcode manual menggantikan barcode file; item ber-SN: barcode manual hanya mengisi yang kosong
+      if(m.barcode && (!inBC.has(no) || !inSN.has(no))){
+        state.barcode.push({itemNo: no, deskripsi: ds, barcode: String(m.barcode), _manual: true});
+        if(inBC.has(no)) ovr.add(no);
+      }
     });
-    state.fileInfoOf = no => ({ds: nameOf[no]||'', harga: filePrice[no]||0, barcode: inBC.has(no), stok: inSC.has(no)});
+    state.barcode.forEach(b=>{ b._ovr = !b._manual && ovr.has(b.itemNo); });
+    state._bcOvr = ovr;
+    state.fileInfoOf = no => ({ds: nameOf[no]||'', harga: filePrice[no]||0, barcode: inBC.has(no) && inSN.has(no), bcFile: fileBc[no]||'', snItem: inSN.has(no), stok: inSC.has(no)});
   }
   state.priceMap = priceMap;
   state.serialNumber.forEach(sn=>{ sn._codeL = sn.itemCode.toLowerCase(); sn._dsL = sn.deskripsi.toLowerCase(); sn._snL = sn.serial.toLowerCase(); });
@@ -357,6 +365,7 @@ function buildIndices(){
   const idx2 = {}; state.serialNumber.forEach(sn=>{ (idx2[sn.itemCode] = idx2[sn.itemCode] || []).push(sn); });
   const idx3 = {}; state.stockCabang.forEach(sc=>{ (idx3[sc.itemNo] = idx3[sc.itemNo] || []).push(sc); });
   const idx4 = {}; state.barcode.forEach(bc=>{ (idx4[bc.itemNo] = idx4[bc.itemNo] || []).push(bc); });
+  (state._bcOvr || []).forEach(no=>{ if(idx4[no]) idx4[no].sort((x,y)=> (y._manual?1:0) - (x._manual?1:0)); }); // barcode koreksi manual di urutan pertama
   state.itemsIndex = idx1; state.serialIndex = idx2; state.cabangIndex = idx3; state.barcodeIndex = idx4;
 
   // deskripsi yang sudah "dikenal" lewat Item No. asli (dari salah satu sumber data utama)
@@ -934,7 +943,7 @@ function buildResults(q){
     state.items.forEach(it=>{ if(it._noL !== undefined && hit(it,[it._dsL],[it._noL])) keySet.add(it.itemNo); });
     state.serialNumber.forEach(sn=>{ if(hit(sn,[sn._dsL],[sn._codeL,sn._snL])) keySet.add(sn.itemCode); });
     state.stockCabang.forEach(sc=>{ if(hit(sc,[sc._dsL],[sc._noL])) keySet.add(sc.itemNo); });
-    state.barcode.forEach(bc=>{ if(hit(bc,[bc._dsL],[bc._noL,bc._bcL])) keySet.add(bc.itemNo); });
+    state.barcode.forEach(bc=>{ if(bc._ovr) return; if(hit(bc,[bc._dsL],[bc._noL,bc._bcL])) keySet.add(bc.itemNo); });
   } else {
     keySet = new Set([...Object.keys(state.itemsIndex), ...Object.keys(state.serialIndex), ...Object.keys(state.cabangIndex), ...Object.keys(state.barcodeIndex)]);
   }
@@ -1029,10 +1038,11 @@ function itemCardHtml(rec, idx){
       ? `<details class="indentDetails"><summary>Status: Indent (klik untuk lihat gudang lain)</summary><div class="indentList">Tersedia di gudang: ${indentList}</div></details>`
       : `<div class="indentBox">Status: Indent &mdash; tersedia di gudang: ${indentList}</div>`
   ) : '';
-  const barcodeLine = rec.barcode ? `<div class="muted" style="margin:-4px 0 10px;">Barcode: ${rec.barcode} ${cpBtn(rec.barcode,'Barcode')}</div>` : '';
+  const bcOv = ((state.barcodeIndex||{})[rec.itemNo]||[]).find(b=>b._ovr);
+  const barcodeLine = rec.barcode ? `<div class="muted" style="margin:-4px 0 10px;">Barcode: ${rec.barcode} ${cpBtn(rec.barcode,'Barcode')}${bcOv ? ` <span class="mnlTag mnlOk">dikoreksi manual &middot; file: ${escHtml(bcOv.barcode)}</span>` : ''}</div>` : '';
   const man = state.manualIdx && state.manualIdx[rec.itemNo];
   const missing = []; if(!rec.barcode) missing.push('Barcode'); if(!(rec.price > 0)) missing.push('Harga');
-  const mnlRow = (state.staffMode && state.role !== 'sdnx' && idx !== undefined && (missing.length || man)) ? `<div class="mnlRow" style="margin:-2px 0 8px;">${missing.length ? `<span class="mnlTag">Data kurang: ${missing.join(', ')}</span> ` : ''}${man ? '<span class="mnlTag mnlOk">Ada data manual</span> ' : ''}<button type="button" class="small ghost mnlEdit" data-no="${escHtml(rec.itemNo)}">&#9998; Lengkapi data</button></div>` : '';
+  const mnlRow = (state.staffMode && state.role !== 'sdnx' && idx !== undefined && (missing.length || man || !((state.serialIndex||{})[rec.itemNo]||[]).length)) ? `<div class="mnlRow" style="margin:-2px 0 8px;">${missing.length ? `<span class="mnlTag">Data kurang: ${missing.join(', ')}</span> ` : ''}${man ? '<span class="mnlTag mnlOk">Ada data manual</span> ' : ''}<button type="button" class="small ghost mnlEdit" data-no="${escHtml(rec.itemNo)}">&#9998; ${missing.length ? 'Lengkapi data' : 'Edit data'}</button></div>` : '';
   const body = `${mnlRow}${barcodeLine}${plTable}${ownSerialBlocks}${indent}`;
   const kBtn = (state.staffMode && state.role !== 'sdnx' && idx !== undefined) ? `<button class="small ghost kasirAdd" data-idx="${idx}" style="float:right;margin-left:8px;">+ Kasir</button>` : '';
   return `<div class="itemCard">${kBtn}<h3>${rec.deskripsi} <span class="itemNo">(${rec.itemNo})</span>${rec.itemNo ? ' '+cpBtn(rec.itemNo,'Kode item') : ''}</h3>${body}</div>`;
@@ -1342,8 +1352,11 @@ function kasirChooseTarget(rec){
 function mnlRefresh(no){
   // harga item yang sudah ada di transaksi terbuka ikut diperbarui kalau sebelumnya kosong
   const k = kasirData(), price = (state.priceMap||{})[no] || 0; let ch = false;
+  const nb = ((state.barcodeIndex||{})[no]||[])[0], newBc = nb ? nb.barcode : '';
   k.txns.forEach(t=> t.items.forEach(i=>{
-    if(i.no === no && !(Number(i.base)>0) && price > 0 && Number(i.price) === Number(i.base)){ i.base = i.price = price; ch = true; }
+    if(i.no !== no) return;
+    if(!(Number(i.base)>0) && price > 0 && Number(i.price) === Number(i.base)){ i.base = i.price = price; ch = true; }
+    if((i.bc||'') !== newBc){ i.bc = newBc; ch = true; } // barcode di transaksi ikut barcode terbaru
   }));
   if(ch) kasirSave();
   if(state.tab === 'stok') runSearchAndRenderBody();
@@ -1354,7 +1367,7 @@ function mnlOpen(no, opts){
   const old = document.getElementById('mnlOverlay'); if(old) old.remove();
   const ov = document.createElement('div'); ov.id = 'mnlOverlay'; ov.className = 'nOverlay';
   ov.innerHTML = `<div class="tmBox mnlForm" style="width:min(440px,100%);"><h3 style="margin:0 0 4px;">${no ? 'Lengkapi data item' : 'Tambah item manual'}</h3>
-    <div class="muted" style="font-size:12px;">Data dari file Excel selalu diutamakan: kolom yang sudah ada di file terkunci. Data manual hanya mengisi yang kosong.</div>
+    <div class="muted" style="font-size:12px;">Nama, harga, dan stok dari file Excel diutamakan (terkunci kalau sudah ada). Barcode item tanpa SN bisa dikoreksi dan menggantikan barcode file.</div>
     <label>Kode item<input id="mnlNo" type="text" value="${escHtml(no)}" ${no ? 'readonly' : ''} placeholder="kosongkan = dibuat otomatis" autocomplete="off"></label>
     <label>Nama item<input id="mnlDs" type="text" autocomplete="off"></label>
     <label>Harga (Rp)<input id="mnlHarga" type="number" inputmode="numeric" min="0"></label>
@@ -1377,13 +1390,14 @@ function mnlOpen(no, opts){
     const c = codeNow();
     const fi = (c && state.fileInfoOf) ? state.fileInfoOf(c) : {ds:'',harga:0,barcode:false,stok:false};
     const prev = c ? (state.manualIdx||{})[c] : null;
+    if(!fi.barcode && fi.bcFile && !cache.bc && cache.bcSeedFor !== c && !(prev && prev.barcode)){ cache.bc = fi.bcFile; cache.bcSeedFor = c; } // mulai dari barcode file supaya mudah dikoreksi
     if(prev && seeded !== c){ seeded = c; cache.ds = prev.ds || cache.ds; cache.harga = prev.harga || ''; cache.bc = prev.barcode || ''; cache.stok = {}; (prev.stok||[]).forEach(x=>{ cache.stok[x.g] = x.a; }); }
     const setF = (el, locked, fileVal, cacheVal)=>{ el.disabled = !!locked; el.value = locked ? fileVal : cacheVal; };
     setF(dsEl, fi.ds, fi.ds, cache.ds); setF(hEl, fi.harga > 0, fi.harga, cache.harga); setF(bEl, fi.barcode, fileBc(c), cache.bc);
     const fs = fi.stok ? fileStok(c) : null;
     stEls.forEach(el=>{ el.disabled = !!fs; el.value = fs ? (fs[el.dataset.g] != null ? fs[el.dataset.g] : '') : (cache.stok[el.dataset.g] != null ? cache.stok[el.dataset.g] : ''); });
     const locked = []; if(fi.ds) locked.push('nama'); if(fi.harga > 0) locked.push('harga'); if(fi.barcode) locked.push('barcode'); if(fi.stok) locked.push('stok');
-    $('mnlNote').textContent = locked.length ? 'Sudah ada di file (terkunci): '+locked.join(', ')+'.' : '';
+    $('mnlNote').textContent = (locked.length ? 'Sudah ada di file (terkunci): '+locked.join(', ')+'. ' : '') + ((!fi.barcode && fi.bcFile) ? 'Barcode di file: '+fi.bcFile+'. Ubah untuk mengoreksi; kosongkan untuk kembali ke barcode file.' : '');
     $('mnlDel').style.display = prev ? '' : 'none';
   };
   dsEl.oninput = ()=>{ cache.ds = dsEl.value; }; hEl.oninput = ()=>{ cache.harga = hEl.value; }; bEl.oninput = ()=>{ cache.bc = bEl.value; };
@@ -1403,7 +1417,7 @@ function mnlOpen(no, opts){
     const prev = (state.manualIdx||{})[code] || null;
     const m = {no: code, ds: fi.ds ? ((prev && prev.ds) || '') : dsEl.value.trim(),
       harga: fi.harga > 0 ? ((prev && prev.harga) || 0) : (Number(hEl.value) || 0),
-      barcode: fi.barcode ? ((prev && prev.barcode) || '') : bEl.value.trim(),
+      barcode: fi.barcode ? ((prev && prev.barcode) || '') : (bEl.value.trim() === fi.bcFile ? '' : bEl.value.trim()),
       stok: fi.stok ? ((prev && prev.stok) || []) : stEls.filter(el=>el.value !== '').map(el=>({g: el.dataset.g, a: Number(el.value) || 0}))};
     if(!fi.ds && !m.ds){ alert('Isi nama item dulu (item ini belum ada di file).'); dsEl.focus(); return; }
     const empty = !m.harga && !m.barcode && !m.stok.length && (fi.ds || !m.ds);
@@ -1412,7 +1426,7 @@ function mnlOpen(no, opts){
     if(!empty) state.manual.push(m);
     ov.remove(); buildIndices(); mnlRefresh(code);
     if(opts.onSaved){
-      const rec = {itemNo: code, deskripsi: fi.ds || m.ds, barcode: fileBc(code) || m.barcode, price: fi.harga || m.harga, plRows: [], otherGudang: new Map()};
+      const rec = {itemNo: code, deskripsi: fi.ds || m.ds, barcode: (((state.barcodeIndex||{})[code]||[])[0]||{}).barcode || '', price: fi.harga || m.harga, plRows: [], otherGudang: new Map()};
       opts.onSaved(rec);
     }
     await persist();
@@ -1939,7 +1953,7 @@ function kasirRenderBodyInner(){
         ${kasirBarcode(i) ? '<button class="small ghost kCp" data-f="bc" type="button">Barcode</button>' : ''}
         <button class="small ghost kCp" data-f="price" type="button">Harga</button>
         <button class="small ghost kCp" data-f="net" type="button">Total</button>
-        ${(i.no && i.no !== 'GMART-CARE' && (!kasirBarcode(i) || !(Number(i.base)>0) || (state.manualIdx||{})[i.no])) ? `<button class="small ghost kMnl" type="button">&#9998; Lengkapi data</button>` : ''}</div>
+        ${(i.no && i.no !== 'GMART-CARE' && (!kasirBarcode(i) || !(Number(i.base)>0) || (state.manualIdx||{})[i.no] || !((state.serialIndex||{})[i.no]||[]).length)) ? `<button class="small ghost kMnl" type="button">&#9998; Lengkapi data</button>` : ''}</div>
       ${/^GAD\./.test(i.no) && (state.promoTM||[]).length ? `<div class="kLine" style="margin-top:6px;"><button class="small ghost kPickTM" type="button">Pilih paket TM</button></div>` : ''}
       ${(()=>{ const has = (state.serialIndex[i.no]||[]).some(sn=>OWN_WAREHOUSES.includes(sn.gudang)); if(!has && !(i.sns||[]).length) return ''; return `<div class="kLine" style="margin-top:6px;"><button class="small ghost kPickSN" type="button">Pilih SN</button>${(i.sns||[]).map(s=>{ const g = ((state.serialIndex[i.no]||[]).find(x=>x.serial===s)||{}).gudang; return `<span class="snChip ${isSdnx(g)?'snSdnxChip':''}">${escHtml(s)}${isSdnx(g) ? sdnxBadge() : ''} <button type="button" class="cpBtn kCpSn" data-sn="${escHtml(s)}">Salin</button></span>`; }).join('')}</div>`; })()}
       <div class="kLine" style="margin-top:6px;"><input type="text" class="kSn" placeholder="SN / IMEI / keterangan (opsional)" value="${escHtml(i.sn)}"></div>
