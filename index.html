@@ -761,14 +761,14 @@ function getGadBrands(){
   const set = new Set();
   ownStockRows().forEach(it=>{
     const parts = it.itemNo.split('.');
-    if(parts[0]==='GAD' && parts[1] && !PROMOTOR_HIDDEN_BRANDS.includes(parts[1])) set.add(parts[1]);
+    if(parts[0]==='GAD' && parts[1] && !PROMOTOR_HIDDEN_BRANDS.includes(parts[1]) && !isLduDesc(it.deskripsi)) set.add(parts[1]);
   });
   return Array.from(set).sort();
 }
 function promotorRows(brand){
   const prefix = 'GAD.'+brand+'.';
   return ownStockRows()
-    .filter(it=> it.itemNo.startsWith(prefix) && it.available > 0)
+    .filter(it=> it.itemNo.startsWith(prefix) && it.available > 0 && !isLduDesc(it.deskripsi)) // item berawalan LDU tidak masuk stock promotor
     .reduce((acc,it)=>{ // satu baris per item: stok semua gudang sendiri dijumlahkan
       const ex = acc.map[it.itemNo];
       if(ex){ ex.available += it.available; if(isSdnx(it.gudang)) ex.sdnx += it.available; }
