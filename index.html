@@ -148,7 +148,7 @@ let state = {
   filters: {brand:[], jenis:[], tipe:[], harga:[], status:[], xs:[]}, filterOpen: false, pending: 0, loadFail: false,
   query: '', loaded: false, dataVer: 0,
   publicView: 'stok', promotorBrand: null,
-  manual: [], manualIdx: {}, promoTM: [], promoTMUpdated: '', gmcPhoto: '', gmcUpdated: '', leasingHeader: null, leasingRows: [], leasingUpdated: '', leasingErr: '', skemaQuery: '', skemaProvider: null
+  role: 'main', sdnxUpdated: '', sdnxStat: '', manual: [], manualIdx: {}, promoTM: [], promoTMUpdated: '', gmcPhoto: '', gmcUpdated: '', leasingHeader: null, leasingRows: [], leasingUpdated: '', leasingErr: '', skemaQuery: '', skemaProvider: null
 };
 
 // ---------------- Firestore helpers ----------------
@@ -265,6 +265,7 @@ function scheduleRebuild(){
 }
 // Setelah data berubah: perbarui info & hasil tanpa membuang kotak pencarian yang sedang diketik.
 function refreshAfterLoad(){
+  sdnxMaybeSync();
   const hint = document.getElementById('dataHint');
   if(hint && document.getElementById('resultBody')){
     hint.innerHTML = stokHintHtml();
@@ -366,6 +367,7 @@ function buildIndices(){
   state.barcode.forEach(bc=> known.add(bc._dsL));
   state.knownDescSet = known;
   state.dataVer++;
+  sdnxMaybeSync();
 }
 
 // ---------------- Auth ----------------
@@ -417,6 +419,82 @@ async function loadSold(){
   }catch(e){ state.sold = []; }
   if(state.staffMode && state.loaded){ buildIndices(); if(state.tab==='stok') runSearchAndRenderBody(); else if(state.tab==='kasir') kasirRenderBody(); }
 }
+// ---- Akun SDNX (hanya baca) ----
+// Akun utama membuat SALINAN khusus item yang ada di gudang SDNX di koleksi 'sdnxView' (bukan semua data).
+// Akun SDNX hanya boleh membaca koleksi itu (diatur di aturan Firestore), jadi data gudang lain tidak bisa dibaca sama sekali.
+let _sdnxHashPushed = null, _sdnxTimer = null, _sdnxBusy = false;
+const _isSdnxG = g => /^SDNX/i.test(String(g||''));
+function sdnxBuildRows(){
+  const keys = new Set();
+  state.stockCabang.forEach(sc=> (sc.own||[]).forEach(o=>{ if(_isSdnxG(o.g) && (Number(o.a)||0) > 0) keys.add(sc.itemNo); }));
+  state.serialNumber.forEach(sn=>{ if(_isSdnxG(sn.gudang) && !sn._sold) keys.add(sn.itemCode); });
+  const rows = [];
+  Array.from(keys).sort().forEach(no=>{
+    const sc = state.cabangIndex[no] || [], sers = state.serialIndex[no] || [], bcs = state.barcodeIndex[no] || [];
+    const byG = {};
+    sc.forEach(r=> (r.own||[]).forEach(o=>{ if(_isSdnxG(o.g)) byG[o.g] = (byG[o.g]||0) + (Number(o.a)||0); }));
+    const st = Object.keys(byG).filter(g=>byG[g] > 0).sort().map(g=>({g, a: byG[g]}));
+    const ds = (sc[0] && sc[0].deskripsi) || (sers[0] && sers[0].deskripsi) || (bcs[0] && bcs[0].deskripsi) || '';
+    const sn = sers.filter(x=> _isSdnxG(x.gudang) && !x._sold).map(x=>({s: x.serial, g: x.gudang, t: x.tanggal||'', st: x.status||''}));
+    rows.push({no, ds, hg: Number(state.priceMap[no])||0, bc: bcs[0] ? bcs[0].barcode : '', st, sn});
+  });
+  return rows;
+}
+function _fnv(str){ let h = 2166136261; for(let i=0;i<str.length;i++){ h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } return (h>>>0).toString(36); }
+function sdnxMaybeSync(){
+  if(!(state.staffMode && state.role === 'main' && state.loaded)) return;
+  clearTimeout(_sdnxTimer); _sdnxTimer = setTimeout(sdnxSync, 4000);
+}
+async function sdnxSync(){
+  if(_sdnxBusy) return;
+  if(!(state.staffMode && state.role === 'main' && state.loaded && state.pending === 0)) return;
+  if(!state.stockCabang.some(x=>!x._manual)) return; // data stok belum ada: jangan menimpa salinan dengan kosong
+  _sdnxBusy = true;
+  try{
+    const rows = sdnxBuildRows();
+    const h = _fnv(JSON.stringify(rows)) + ':' + rows.length;
+    if(_sdnxHashPushed === null){
+      try{ const sn = await db.collection('meta').doc('sdnxViewHash').get(); _sdnxHashPushed = (sn.exists && sn.data().hash) || ''; }catch(e){ _sdnxHashPushed = ''; }
+    }
+    if(h !== _sdnxHashPushed){
+      state.sdnxStat = 'memperbarui...';
+      await pushToFirestore('sdnxView', rows, 'sdnxView', null, 80);
+      await db.collection('meta').doc('sdnxViewHash').set({hash: h, updatedAt: new Date().toISOString()});
+      _sdnxHashPushed = h;
+    }
+    state.sdnxStat = 'tersinkron ('+rows.length+' item)';
+  }catch(e){ state.sdnxStat = 'gagal diperbarui'; clearTimeout(_sdnxTimer); _sdnxTimer = setTimeout(sdnxSync, 30000); }
+  _sdnxBusy = false;
+  const hint = document.getElementById('dataHint'); if(hint && state.tab==='stok') hint.innerHTML = stokHintHtml();
+}
+function sdnxApply(rows, updatedAt){
+  const sc = [], sn = [], bc = [], pr = [];
+  rows.forEach(r=>{
+    sc.push({itemNo: r.no, deskripsi: r.ds, own: (r.st||[]).map(x=>({g: x.g, a: x.a, al: 0})), other: []});
+    if(r.hg > 0) pr.push({itemNo: r.no, harga: r.hg});
+    if(r.bc) bc.push({itemNo: r.no, deskripsi: r.ds, barcode: r.bc});
+    (r.sn||[]).forEach(x=> sn.push({itemCode: r.no, deskripsi: r.ds, serial: x.s, gudang: x.g, tanggal: x.t, status: x.st}));
+  });
+  state.stockCabang = sc; state.serialNumber = sn; state.barcode = bc; state.itemsSDN = pr; state.items = [];
+  state.sdnxUpdated = fmtDate(updatedAt); _ver.sdnxView = updatedAt;
+  buildIndices();
+}
+async function loadSdnx(){
+  state.loaded = true; state.pending = 1; render();
+  try{
+    const r = await loadFromFirestore('sdnxView', 'sdnxView', false, _ver.sdnxView);
+    if(!r.same) sdnxApply(r.rows || [], r.updatedAt);
+  }catch(e){ state.loadFail = true; }
+  state.pending = 0; refreshAfterLoad();
+}
+async function sdnxRefresh(){
+  if(!(state.staffMode && state.role === 'sdnx' && state.loaded) || state.pending > 0) return;
+  try{
+    const r = await loadFromFirestore('sdnxView', 'sdnxView', false, _ver.sdnxView);
+    if(!r.same){ sdnxApply(r.rows || [], r.updatedAt); refreshAfterLoad(); }
+  }catch(e){}
+}
+document.addEventListener('visibilitychange', ()=>{ if(!document.hidden) sdnxRefresh(); });
 // ---- Data item manual (item/barcode/harga/stok yang tidak lengkap di file) ----
 // 1 dokumen: itemManual/data {items:[{no,ds,harga,barcode,stok:[{g,a}]}]}
 async function loadManual(){
@@ -440,11 +518,12 @@ function clearLeasing(){
   idbDel('leasingScheme');
 }
 // Wajib login: data hanya dimuat setelah masuk dengan akun pribadi, dan dibersihkan dari perangkat saat keluar.
-const ALL_LOCAL_KEYS = ['priceListSDN','priceList','serialNumber','stockCabang','barcode','leasingScheme','promoTM','gmartCare'];
+const ALL_LOCAL_KEYS = ['priceListSDN','priceList','serialNumber','stockCabang','barcode','leasingScheme','promoTM','gmartCare','sdnxView'];
+const MAIN_EMAIL = 'gdsdn2026@gmail.com'; // akun utama; akun lain = akun SDNX (hanya baca)
 function wipeLocalData(){
   DATA_SETS.forEach(d=>{ state[d.field] = []; state[d.upd] = ''; delete _ver[d.key]; });
   ALL_LOCAL_KEYS.forEach(k=> idbDel(k));
-  clearLeasing(); clearPromoTM(); state.sold = []; state.manual = []; state.manualIdx = {}; kasirSyncStop();
+  clearLeasing(); clearPromoTM(); state.sold = []; state.manual = []; state.manualIdx = {}; state.sdnxUpdated = ''; state.sdnxStat = ''; delete _ver.sdnxView; _sdnxHashPushed = null; clearTimeout(_sdnxTimer); kasirSyncStop();
   try{ buildIndices(); }catch(e){}
   state.loaded = false; state.pending = 0;
 }
@@ -454,8 +533,13 @@ auth.onAuthStateChanged(user=>{
   let fresh = false; try{ fresh = sessionStorage.getItem('kasirLogin') === '1'; }catch(e){}
   if(user && !fresh){ auth.signOut(); return; }
   state.staffMode = !!user;
+  state.role = (user && String(user.email||'').toLowerCase() === MAIN_EMAIL) ? 'main' : (user ? 'sdnx' : 'main');
   if(user){
-    if(_loadedForUid !== user.uid){ _loadedForUid = user.uid; state.tab = 'kasir'; loadAll(); loadLeasing(); loadPromoTM(); loadGmc(); loadSold(); loadManual(); kasirSyncStart(); }
+    if(_loadedForUid !== user.uid){
+      _loadedForUid = user.uid;
+      if(state.role === 'main'){ state.tab = 'kasir'; loadAll(); loadLeasing(); loadPromoTM(); loadGmc(); loadSold(); loadManual(); kasirSyncStart(); }
+      else { state.tab = 'stok'; loadSdnx(); } // akun SDNX: hanya membaca salinan data stok SDNX
+    }
     else if(state.loaded) render();
   } else {
     _loadedForUid = null; wipeLocalData(); render();
@@ -491,8 +575,9 @@ function render(){
     if(state.publicView==='promotor') bindPromotor(); else bindStok();
   } else {
     app.innerHTML = `
-      <div class="tabs">${tabBtn('stok','Cek Stok')}${tabBtn('skema','Skema Leasing')}${tabBtn('kasir','Kasir'+kasirBadge())}${tabBtn('upload','Upload Excel')}</div>
+      <div class="tabs">${state.role === 'sdnx' ? tabBtn('stok','Cek Stok SDNX') : tabBtn('stok','Cek Stok')+tabBtn('skema','Skema Leasing')+tabBtn('kasir','Kasir'+kasirBadge())+tabBtn('upload','Upload Excel')}</div>
       <div id="tabBody"></div>`;
+    if(state.role === 'sdnx') state.tab = 'stok';
     document.getElementById('tabBody').innerHTML = state.tab === 'stok' ? stokView() : (state.tab === 'skema' ? skemaView() : (state.tab === 'kasir' ? kasirView() : uploadView()));
     document.querySelectorAll('.tabs > .tab').forEach(el=>el.onclick=()=>{ state.tab = el.dataset.tab; render(); });
     if(state.tab==='stok') bindStok(); if(state.tab==='skema') bindSkema(); if(state.tab==='kasir') bindKasir(); if(state.tab==='upload') bindUpload();
@@ -767,6 +852,10 @@ function bindPromotor(){
 }
 
 function stokHintHtml(){
+  if(state.role === 'sdnx'){
+    const ln = state.pending > 0 ? '<div class="loadNote">Memuat data...</div>' : (state.loadFail ? '<div class="loadNote">Data gagal dimuat, coba muat ulang halaman.</div>' : '');
+    return `Stok gudang SDNX${state.sdnxUpdated ? ' &middot; diperbarui '+state.sdnxUpdated : (state.pending>0 ? '' : ' &middot; belum ada data')}${ln}`;
+  }
   const loadingNote = state.pending > 0 ? '<div class="loadNote">Memeriksa data terbaru... hasil bisa belum lengkap.</div>' : (state.loadFail ? '<div class="loadNote">Sebagian data gagal dimuat, coba muat ulang halaman.</div>' : '');
   let oldNote = '';
   if(state.staffMode && state.pending === 0){
@@ -779,7 +868,7 @@ function stokHintHtml(){
       ${state.serialUpdated ? ' &middot; Serial: '+state.serialUpdated : ''}
       ${state.cabangUpdated ? ' &middot; Stock: '+state.cabangUpdated : ''}
       
-      ${state.barcodeUpdated ? ' &middot; Barcode: '+state.barcodeUpdated : ''}${loadingNote}`;
+      ${state.barcodeUpdated ? ' &middot; Barcode: '+state.barcodeUpdated : ''}${state.sdnxStat ? ' &middot; Akun SDNX: '+state.sdnxStat : ''}${loadingNote}`;
 }
 // Tombol silang di kolom pencarian: tampil hanya kalau ada teks, klik = kosongkan & fokus lagi.
 function bindClear(inp, btn, onClear){
@@ -936,9 +1025,9 @@ function itemCardHtml(rec, idx){
   const barcodeLine = rec.barcode ? `<div class="muted" style="margin:-4px 0 10px;">Barcode: ${rec.barcode} ${cpBtn(rec.barcode,'Barcode')}</div>` : '';
   const man = state.manualIdx && state.manualIdx[rec.itemNo];
   const missing = []; if(!rec.barcode) missing.push('Barcode'); if(!(rec.price > 0)) missing.push('Harga');
-  const mnlRow = (state.staffMode && idx !== undefined && (missing.length || man)) ? `<div class="mnlRow" style="margin:-2px 0 8px;">${missing.length ? `<span class="mnlTag">Data kurang: ${missing.join(', ')}</span> ` : ''}${man ? '<span class="mnlTag mnlOk">Ada data manual</span> ' : ''}<button type="button" class="small ghost mnlEdit" data-no="${escHtml(rec.itemNo)}">&#9998; Lengkapi data</button></div>` : '';
+  const mnlRow = (state.staffMode && state.role !== 'sdnx' && idx !== undefined && (missing.length || man)) ? `<div class="mnlRow" style="margin:-2px 0 8px;">${missing.length ? `<span class="mnlTag">Data kurang: ${missing.join(', ')}</span> ` : ''}${man ? '<span class="mnlTag mnlOk">Ada data manual</span> ' : ''}<button type="button" class="small ghost mnlEdit" data-no="${escHtml(rec.itemNo)}">&#9998; Lengkapi data</button></div>` : '';
   const body = `${mnlRow}${barcodeLine}${plTable}${ownSerialBlocks}${indent}`;
-  const kBtn = (state.staffMode && idx !== undefined) ? `<button class="small ghost kasirAdd" data-idx="${idx}" style="float:right;margin-left:8px;">+ Kasir</button>` : '';
+  const kBtn = (state.staffMode && state.role !== 'sdnx' && idx !== undefined) ? `<button class="small ghost kasirAdd" data-idx="${idx}" style="float:right;margin-left:8px;">+ Kasir</button>` : '';
   return `<div class="itemCard">${kBtn}<h3>${rec.deskripsi} <span class="itemNo">(${rec.itemNo})</span>${rec.itemNo ? ' '+cpBtn(rec.itemNo,'Kode item') : ''}</h3>${body}</div>`;
 }
 
@@ -955,7 +1044,7 @@ function runSearchAndRenderBody(){
     return;
   }
   const results = buildResults(q);
-  if(!results.length){ body.innerHTML = state.pending>0 && !hasData ? '<div class="muted">Memuat data...</div>' : '<div class="muted">Tidak ditemukan.</div>'+(state.staffMode ? '<button type="button" class="small ghost mnlNew" style="margin-top:6px;">+ Tambah item manual</button>' : ''); return; }
+  if(!results.length){ body.innerHTML = state.pending>0 && !hasData ? '<div class="muted">Memuat data...</div>' : '<div class="muted">Tidak ditemukan.</div>'+((state.staffMode && state.role !== 'sdnx') ? '<button type="button" class="small ghost mnlNew" style="margin-top:6px;">+ Tambah item manual</button>' : ''); return; }
   const shown = results.slice(0, RESULT_CAP);
   _shownResults = shown;
   let html = shown.map((r,i)=>itemCardHtml(r,i)).join('');
